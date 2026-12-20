@@ -1,0 +1,41 @@
+# 任务示例3：人工场景 —— 需要短信/滑块/人机验证，推送到公网中转站由人工处理
+name: "bank_sign_manual"
+enabled: false
+url: "https://example.net/member"
+cookie_file: "bank_sign_manual.json"
+
+login:
+  type: "manual"
+  check_selector: ".member-center, #accountInfo"
+  fields:
+    - selector: "#phone"
+      value_env: "SITE_USERNAME"
+    - selector: "#pwd"
+      value_env: "SITE_PASSWORD"
+  submit:
+    selector: "#login"
+    action: "click"
+  wait_after_ms: 1500
+  manual:
+    title: "银行站点登录验证"
+    instruction: "请用手机完成短信验证码/滑块验证，并将结果提交到中转站页面"
+    full_page: true
+    # 人工回传结果的处理方式：text=把文本填入 input_selector 并提交；cookie=整体会话接管；confirm=人工确认已登录
+    result_type: "text"
+    input_selector: "#sms-code"
+    submit_selector: "#verify-btn"
+
+checkin:
+  locator:
+    strategy: "selector"
+    type: "xpath"
+    value: "//button[contains(text(),'签到')]"
+  action: "click"
+  success:
+    text_contains: "签到成功"
+  already_signed:
+    text_contains: "今日已签"
+
+schedule:
+  enabled: false
+  cron: "10 8 * * *"

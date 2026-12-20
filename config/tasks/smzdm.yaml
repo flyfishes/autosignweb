@@ -1,0 +1,129 @@
+# ============================================================
+# 什么值得买（smzdm.com）每日签到 —— 统一任务配置
+#
+# 登录方式 login.type：
+#   cookie   仅使用已保存 cookie（cookie_file）；不存在/失效直接失败
+#   password 账号 + 密码登录（账号/密码来自 fields；配置 captcha 时自动处理极验）
+#   sms      手机号 + 短信验证码登录（验证码经公网中转站人工回填）
+#   auto     自动依次判断：
+#              1) 存在有效 cookie → 用 cookie 直接登录
+#              2) 存在密码配置  → 账号 + 密码登录
+#              3) 账号为手机号且密码为空 → 短信验证码登录
+#              4) 都不符合 → 直接报错返回（任务失败，不执行签到）
+#   none     不登录
+#
+# 环境变量（.env）：
+#   SMZDM_USER 账号（手机号/邮箱）
+#   SMZDM_PASS 密码（留空且账号为手机号 → auto 走短信登录）
+# ============================================================
+name: "smzdm_daily_sign"
+enabled: true
+# 任务目标页：已登录态检测 + 签到入口（cookie 有效时直接在此完成签到）
+url: "https://www.smzdm.com/user/"
+# 已保存 / 复用的会话 cookie（cookies/smzdm.json）
+cookie_file: "smzdm.json"
+
+login:
+  # cookie | password | sms | auto | none
+  type: "auto"
+  # 未登录时跳转的登录页（auto / password / sms 生效；cookie 方式不使用）
+  url: "https://zhiyou.smzdm.com/user/login/"
+  # 登录表单位于 iframe 内
+  frame_selector: "iframe[name=zhiyou_login_window_iframe], iframe[src*='login/window']"
+  # 登录成功后 iframe 销毁并跳转用户中心；"关注管理" 为登录态用户中心可见文本
+  check_in_frame: false
+  check_text_contains: "关注管理"
+  wait_after_ms: 2000
+
+  # 公共前置动作（所有登录方式）：勾选用户协议（否则登录按钮禁用）
+  pre_actions:
+    - selector: "label.protocol-checkbox"
+      action: "check"
+      optional: false
+
+  # 账号密码登录专用前置动作（先于公共前置执行）：切到"密码登录"tab
+  password_pre_actions:
+    - selector: "span.login-container__tab:has-text('密码登录')"
+      action: "click"
+      optional: true
+
+  # 账号 / 密码（auto 判定依据：fields[0]=账号，fields[1]=密码）
+  fields:
+    - selector: "input[placeholder='请输入手机号/邮箱']"
+      value_env: "SMZDM_USER"
+    - selector: "input[placeholder='请输入密码']"
+      value_env: "SMZDM_PASS"
+
+  submit:
+    selector: "button.damo-button--primary"
+    action: "click"
+
+  # auto 判定配置（可选，默认值如下）
+  auto:
+    account_field: 0
+    password_field: 1
+    phone_pattern: "^1[3-9]\\d{9}$"   # 账号为手机号且密码为空 → 短信验证码登录
+
+  # 密码/短信登录遇到的人机验证：
+  #   strategy: ai | manual | auto
+  #   - ai     仅 AI 识别（需 AI_API_KEY，失败即失败）
+  #   - manual 仅人工坐标中转（棋盘格截图 → 人工回填坐标）
+  #   - auto   有 AI_API_KEY 先 AI（最多 ai_max_attempts 次，默认 3）；
+  #            未配置 key 或 AI 连续 3 次失败 → 自动转人工坐标中转
+  captcha:
+    enabled: true
+    strategy: "auto"
+    ai_max_attempts: 3              # auto 模式：AI 最多尝试 3 次，失败后自动转人工
+    challenge_types: ["geetest_click", "tc_slider"]  # AI 阶段启用的处理器
+    challenge_max_steps: 3
+    image_selector: "[class*=geetest_panel_box]"
+    click_confirm_selector: "text=确认"
+    click_humanize: true
+    ai_click_fallback: "none"       # 兼容旧 ai_click；auto 的人工兜底走下方 grid 配置
+    grid:
+      action: "click"               # 点选验证：按目标坐标依次点击
+      grid_step: 50                 # 50px 细格（1px = 页面 1 CSS px，1:1）
+      major_every: 2                # 每 2 格一条主线并标刻度
+      max_attempts: 3               # 最多 3 次（失败/超时都算一次），耗尽判失败
+      timeout: 900                  # 每次等待人工回填坐标超时 15 分钟
+      title: "smzdm 极验点选（人工坐标）"
+      instruction: ""               # 留空自动生成说明
+      click_confirm_selector: "text=确认"
+      refresh_selector: ""          # 极验点错会自动换图，无需手动点换图
+      success_selector: ""
+
+  # 手机号验证码登录（type=sms，或 auto 命中"手机号 + 空密码"时启用）
+  sms:
+    title: "什么值得买 - 短信验证码登录"
+    instruction: >-
+      网站已向您的手机发送短信验证码，请查看手机短信，
+      将收到的验证码填入下方输入框并提交，程序会自动填入并完成登录。
+    # 短信登录专用前置动作（先于公共前置执行）：切回"验证码登录"tab
+    pre_actions:
+      - selector: "span.login-container__tab:has-text('验证码登录')"
+        action: "click"
+        optional: true
+    phone_selector: "input[placeholder='请输入手机号']"
+    phone_env: "SMZDM_USER"         # 复用账号环境变量；为空时回退 fields[0]
+    send_code_selector: ".login-container__sms-btn"
+    code_selector: "input[placeholder='请输入验证码']"
+    resend_wait_ms: 2500            # 点击获取验证码后等待(ms)
+    relay_timeout: 900              # 等待人工回填验证码超时(秒)
+    code_pattern: "^\\d{4,8}$"      # 回填验证码格式（4-8 位数字）
+
+checkin:
+  locator:
+    strategy: "selector"
+    type: "text"
+    value: "签到领奖"
+    index: 0
+  action: "click"
+  # 实测：签到成功后页面显示「已连签 XXXX 天」
+  success:
+    text_contains: "已连签"
+  already_signed:
+    text_contains: "已连签"
+
+schedule:
+  enabled: false
+  cron: "0 8 * * *"

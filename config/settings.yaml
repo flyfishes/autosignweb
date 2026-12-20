@@ -1,0 +1,79 @@
+# 全局配置
+browser:
+  headless: true            # 无头模式；人工验证码场景建议 false
+  slow_mo: 0                # 每步操作延迟(ms)，调试可设 100
+  viewport:
+    width: 1366
+    height: 768
+  ignore_https_errors: true
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+
+# 路径配置（相对项目根目录）
+paths:
+  cookies_dir: "cookies"
+  tasks_dir: "config/tasks"
+  logs_dir: "logs"
+  data_dir: "data"
+
+# 默认超时（秒）
+timeouts:
+  page_load: 30
+  element: 10
+  login_wait: 15
+  login_check: 6            # 打开页面后轮询等待登录态渲染的最长时间（秒），避免过早误判未登录
+  manual_relay: 300         # 人工中转最长等待时间
+
+server:
+  host: "0.0.0.0"
+  port: 8000
+
+# 消息通知（任务完成 / 失败 / 触发人工验证）
+# 默认通道：自定义 Webhook + Bearer 鉴权 + 可自定义消息体
+# 扩展：services/notify.py 中 register_notifier("type", Cls) 注册新通道后在此配置 type
+notifications:
+  enabled: true
+  # 订阅的事件：task.success / task.failed / manual_verification.required
+  events: ["task.success", "task.failed", "manual_verification.required"]
+  # 成功任务合并推送：同一批（并发或连续）执行的成功任务合并成一条 task.success 通知，只推送一次 Webhook
+  # 失败任务不参与合并，逐条立即推送 task.failed
+  merge_success: true
+  merge_window_seconds: 5   # 最后一个任务结束后等待多少秒无新任务启动，即合并推送
+  providers:
+    - type: "webhook"
+      name: "custom_webhook"
+      enabled: true
+      # URL 留空则读取 url_env 对应的环境变量；也可直接填写
+      url: ""
+      url_env: "NOTIFY_WEBHOOK_URL"
+      method: "POST"
+      # Bearer 鉴权：token 建议用 token_env 从 .env 读取；type=none 可关闭
+      auth:
+        type: "bearer"
+        token: ""
+        token_env: "NOTIFY_WEBHOOK_TOKEN"
+        header_name: "Authorization"
+        prefix: "Bearer"
+      headers:
+        Content-Type: "application/json; charset=utf-8"
+      timeout: 10
+      # 自定义消息体（发送时自动识别形态）：
+      #  1) YAML 字典/列表（下方默认写法）：递归替换 {{字段}} 后整体 JSON 序列化
+      #  2) JSON 字符串（单行，或用 | 多行块）：按 JSON 解析后替换；
+      #     引号内 "{{字段}}" 按字符串插入（自动转义引号/换行）；
+      #     引号外裸 {{字段}} 保留原生类型（数字/布尔/数组/对象）
+      #  3) 纯文本字符串（可含 {{字段}}）：按 text/plain 发送
+      # 可用字段：event event_label title content message task_name status
+      #          relay_url task_id instruction timestamp duration_ms screenshot steps
+      # JSON 字符串写法示例（需要把消息体写成 JSON 时用，覆盖下面默认模板）：
+      # body_template: |
+      #   {
+      #     "msgtype": "markdown",
+      #     "markdown": {"content": "**{{title}}**\n{{content}}\n[打开中转页]({{relay_url}})"},
+      #     "meta": {"task_id": "{{task_id}}", "duration_ms": {{duration_ms}}, "steps": {{steps}}}
+      #   }
+      body_template: |
+        {
+          "event": "{{event}}",
+          "title": "{{title}}",
+          "body": "{{content}}\n事件：{{event_label}}\n任务ID：{{task_id}}\n中转链接：{{relay_url}}\n时间：{{timestamp}}"
+        }

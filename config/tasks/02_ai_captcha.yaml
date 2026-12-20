@@ -1,0 +1,42 @@
+# 任务示例2：复杂场景 —— AI 语义定位签到按钮 + AI/中转处理验证码
+name: "forum_sign_ai"
+enabled: true
+url: "https://example.org/forum"
+cookie_file: "forum_sign_ai.json"
+
+login:
+  type: "captcha"
+  check_selector: ".header-user, [class*=avatar]"
+  fields:
+    - selector: "input[name=username]"
+      value_env: "SITE_USERNAME"
+    - selector: "input[name=password]"
+      value_env: "SITE_PASSWORD"
+  submit:
+    selector: "button[type=submit]"
+    action: "click"
+  wait_after_ms: 2000
+  captcha:
+    strategy: "ai"              # ai（AI 识别）| relay（转人工）| wait（固定等待）
+    image_selector: "#captcha-img"
+    input_selector: "#captcha-input"
+    submit_selector: "#login-submit"
+    prompt: "识别图片中的验证码字符，只输出验证码本身，不要解释"
+    refresh_selector: "#captcha-refresh"
+
+checkin:
+  locator:
+    strategy: "ai"
+    ai_prompt: "页面上的『每日签到』按钮，通常是醒目的主按钮，点击后可完成签到"
+    type: "css"
+    value: ""
+  action: "click"
+  success:
+    text_contains: "签到成功"
+    url_contains: "sign/result"
+  already_signed:
+    text_contains: "已签到"
+
+schedule:
+  enabled: false
+  cron: "5 8 * * *"

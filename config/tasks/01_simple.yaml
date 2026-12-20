@@ -1,0 +1,37 @@
+# 任务示例1：简单场景 —— CSS/XPath 定位 + 账密直接登录
+name: "daily_sign_simple"
+enabled: true
+url: "https://example.com/sign"
+cookie_file: "daily_sign_simple.json"
+
+login:
+  type: "simple"
+  # 已登录判定：命中任一条件即认为已登录（元素存在 / URL 包含 / 文本包含）
+  check_selector: ".user-avatar, #memberName"
+  check_url_contains: "/member"
+  check_text_contains: "退出登录"
+  fields:
+    - selector: "#username"
+      value_env: "SITE_USERNAME"
+    - selector: "#password"
+      value_env: "SITE_PASSWORD"
+  submit:
+    selector: "#login-btn"
+    action: "click"
+  wait_after_ms: 1500
+
+checkin:
+  locator:
+    strategy: "selector"        # selector | ai
+    type: "css"                 # css | xpath | text | role
+    value: "#sign-btn"
+  action: "click"
+  success:
+    text_contains: "签到成功"
+    selector: ".signed-today"
+  already_signed:
+    text_contains: "今日已签到"
+
+schedule:
+  enabled: false
+  cron: "0 8 * * *"

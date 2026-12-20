@@ -1,0 +1,113 @@
+# ============================================================
+# 吾爱破解（52pojie.cn）每日打卡签到
+#
+# 登录方式 login.type: auto（参考 smzdm.yaml）
+#   1) cookie 有效 → 直接复用会话
+#   2) 配置了 52POJIE_USER / 52POJIE_PASS → 账号密码登录
+#   3) 都不符合 → 直接报错返回
+#
+# 人机验证（captcha.strategy: ai | manual | auto）：
+#   - 默认：Cloudflare Turnstile 点击验证（登录页「点击验证」→ Verify you are human）
+#   - 也可能再次触发其它类型验证：由 verification 编排器按注册顺序串联处理
+#     （cloudflare_click → geetest_click → tc_slider → manual_grid）
+#   - auto：有 AI_API_KEY 先 AI（最多 ai_max_attempts=3 次），
+#           无 key 或 AI 3 次失败 → 自动转人工坐标中转（棋盘格截图）
+#   - before_submit: true —— 该站验证码在登录表单上，必须先通过验证再提交账密
+#   - 验证成功标志：check_right.gif 图标 / cf-turnstile-response token
+#
+# 登录流程：打开登录页 → 填账密 → 处理 Cloudflare 点击验证 → 提交 →
+#   出现「登录成功」页面（几秒后自动跳首页）→ 回到首页找「打卡签到」图标点击
+#
+# 环境变量（.env）：52POJIE_USER / 52POJIE_PASS
+# ============================================================
+name: "52pojie_daily_sign"
+enabled: true
+# 任务目标页：首页（登录后在此找打卡签到按钮）
+url: "https://www.52pojie.cn/"
+cookie_file: "52pojie.json"
+
+login:
+  type: "auto"
+  url: "https://www.52pojie.cn/member.php?mod=logging&action=login"
+  # 登录表单在主页面（Cloudflare 组件自身 iframe/shadow DOM 由处理器按坐标点击）
+  frame_selector: ""
+  check_in_frame: false
+  # 登录成功：AJAX 返回页出现「登录成功」，或首页出现用户菜单 #um
+  check_selector: "#um"
+  check_text_contains: "登录成功"
+  wait_after_ms: 2000
+
+  fields:
+    - selector: 'input[name="username"]'
+      value_env: "52POJIE_USER"
+    - selector: 'input[name="password"]'
+      value_env: "52POJIE_PASS"
+
+  submit:
+    selector: 'button[name="loginsubmit"]'
+    action: "click"
+
+  captcha:
+    enabled: true
+    strategy: "auto"
+    ai_max_attempts: 3
+    before_submit: true             # 关键：CF 点击验证在登录页上，提交账密前先处理
+    # AI 阶段启用的处理器（人工兜底：hcaptcha_manual → manual_grid）
+    # 站点动态验证链（实测 2026-12-20）：
+    #   gkdbtn → Turnstile（本环境报 600010）→ 后端改发 hCaptcha → 复选框/挑战（点击/拖动题）
+    challenge_types: ["cloudflare_click", "hcaptcha", "geetest_click", "tc_slider"]
+    challenge_max_steps: 5
+    click_confirm_selector: "text=确认"
+    click_humanize: true
+
+    # Cloudflare Turnstile 点击验证
+    cloudflare:
+      container_selector: ".recaptcha-container"
+      click_selector: "button.gkdbtn"
+      success_selector: 'span[id^="checkseccodeverify"] img[src*="check_right.gif"]'
+      max_attempts: 2               # 每次点击最多重试次数
+      timeout: 12                   # 每次点击后等待成功图标/token/hCaptcha 降级的秒数
+
+    # hCaptcha（站点动态验证组件）：复选框 → 点击/拖动挑战
+    hcaptcha:
+      container_selector: ".recaptcha-container"
+      checkbox_selector: "#checkbox"
+      max_attempts: 2
+      timeout: 20
+      title: "52pojie hCaptcha 验证（人工坐标）"
+
+    # 人工坐标兜底：截取挑战区域叠加棋盘格，人工回填坐标后程序点击/拖动
+    grid:
+      image_selector: ".recaptcha-container"   # 与 AI 处理器解耦：单独指定截图元素
+      action: "click"               # 人工按坐标点击复选框/图片目标（拖动题自动切 drag）
+      grid_step: 50
+      major_every: 2
+      max_attempts: 3
+      timeout: 900                  # 15 分钟
+      title: "52pojie 人机验证（人工坐标）"
+      success_selector: 'span[id^="checkseccodeverify"] img[src*="check_right.gif"]'
+      click_confirm_selector: ""
+      refresh_selector: ""
+
+checkin:
+  locator:
+    strategy: "selector"
+    type: "css"
+    # 登录后用户菜单里的「打卡签到」图标
+    value: 'img[src*="qds.png"]'
+    index: 0
+  action: "click"
+  # 点击后进入任务页：成功提示含「恭喜」；已完成时提示「不是进行中的任务」
+  success:
+    text_contains: "恭喜"
+  already_signed:
+    # 今日已签到：首页用户栏显示绿色「签到完毕」图标（static/image/common/wbs.png，图形无文字）
+    # 注意：不要用“打卡图标 qds.png 隐藏”判定 —— 被 WAF 图文验证拦截的页面同样没有该图标，会误判
+    selector: 'img[src*="wbs.png"]'
+    state: "visible"
+  # 点击签到若又触发人机验证，复用 login.captcha（auto：AI 优先，失败转人工）
+  captcha: null
+
+schedule:
+  enabled: false
+  cron: "0 8 * * *"

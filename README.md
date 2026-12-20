@@ -1,0 +1,264 @@
+# 自动签到系统（autosignweb）
+
+基于 **Playwright + FastAPI** 的通用网页自动签到系统。任务通过 YAML 配置驱动，支持三种登录处理方式与两种元素定位方式，并提供公网中转站处理人工验证码。
+
+## 功能特性
+
+| 能力 | 说明 |
+|------|------|
+| Cookie 复用 | 首次登录后保存 `storage_state`，后续自动加载，免重复登录 |
+| 登录状态判定 | 元素存在 / URL 包含 / 文本包含，命中任一即视为已登录 |
+| 三级登录策略 | `simple` 账密直登 · `captcha` 动态验证码(文本AI/点选AI/中转/等待) · `manual` 人工中转 |
+| AI 点选验证码 | `strategy: ai_click` — 视觉模型识别目标坐标 + 拟人贝塞尔轨迹点击，失败自动转人工兜底 |
+| 两种元素定位 | `selector` CSS/XPath/文本/角色 · `ai` 大模型语义判断目标元素 |
+| 公网中转站 | 验证页截图推送到公网页面，人工答题后回传，驱动登录继续 |
+| 结果反馈 | 执行日志落 SQLite + 文件，Web 界面查看 |
+| 消息通知 | 任务完成/失败/人工验证事件推送；内置自定义 Webhook（Bearer 鉴权 + 自定义消息体），Provider 可扩展 |
+| 多任务 | `config/tasks/` 下多个 YAML 独立配置、独立执行 |
+| 定时调度 | `schedule.enabled=true` 的任务按 cron 自动执行（Asia/Shanghai） |
+
+## 目录结构
+
+```
+autosignweb/
+├── config/
+│   ├── settings.yaml          # 全局配置（浏览器、路径、超时、端口）
+│   └── tasks/*.yaml           # 任务配置
+├── autosignweb/
+│   ├── core/                  # 配置/模型/日志/存储
+│   ├── browser/manager.py     # 浏览器与 cookie 管理
+│   ├── auth/                  # 三级登录策略
+│   ├── locator/               # CSS/XPath + AI 定位
+│   ├── services/              # AI 客户端 / 签到 / 编排 / 中转核心
+│   ├── api/                   # 主 API + 中转站路由
+│   └── static/                # 管理页 + 中转页
+├── data/                      # 运行时：cookie/截图/SQLite
+├── cookies/                   # cookie 存储
+└── logs/                      # 执行日志
+```
+
+## 快速开始
+
+### 1. 安装依赖
+
+```bash
+pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+### 2. 配置环境变量
+
+```bash
+cp .env.example .env
+# 编辑 .env：填写 AI_API_KEY / AI_BASE_URL / AI_MODEL、RELAY_TOKEN、账号密码等
+```
+
+### 3. 编写任务配置
+
+复制 `config/tasks/01_simple.yaml` 并修改 `url`、登录字段选择器、签到按钮选择器与成功判定条件。三种模板见 `config/tasks/`。
+
+### 4. 启动服务
+
+```bash
+python -m autosignweb.main
+```
+
+访问 `http://127.0.0.1:8000` 打开管理界面，点击「立即执行」。
+
+API：
+- `GET /api/tasks` 任务列表
+- `POST /api/tasks/{name}/run` 执行任务
+- `GET /api/logs` 执行日志
+- `POST /api/tasks/reload` 热重载配置
+
+## 公网中转站（人工验证码）
+
+需要公网可达才能让人在外部访问验证页面。提供两种隧道方案：
+
+### 方案 A：cloudflared（首选，但数据中心 IP 可能被 429 限流）
+
+```bash
+tools\cloudflared.exe tunnel --no-autoupdate --url http://127.0.0.1:8000
+```
+得到 `https://xxx.trycloudflare.com`。若报 `provisioning failed with status 429`，说明当前出口 IP
+被 Cloudflare 限流（数据中心 IP 常见），改用方案 B。
+
+### 方案 B：localhost.run 自动重连隧道（无需账号/密钥）
+
+```bash
+bash start_tunnel_lhr.sh
+```
+脚本会自动重连，公网地址写入 `logs/localhost_run_full.log`（用 `grep https:// ... | tail -1` 查看）。
+免费层有带宽限速，频繁访问会临时断连，脚本会自动恢复。**适合低频人工验证场景**。
+
+### 稳定方案（生产推荐）
+
+- Cloudflare **named tunnel**（需 Cloudflare 账号，免费，域名固定）
+- **ngrok**（需 authtoken，付费更稳定）
+- 自有公网服务器 + frp / Nginx 反代
+
+### 使用方式
+
+把隧道公网地址填入 `.env` 的 `RELAY_PUBLIC_BASE_URL`。任务需要人工验证时，系统会生成
+`https://<公网地址>/relay/task/<id>?token=<RELAY_TOKEN>` 链接，通过 webhook 推送。
+人工打开链接、查看截图、提交结果即可。
+
+> 安全提示：务必把 `RELAY_TOKEN` 改为随机串；中转页面与接口均校验该 token。
+> 若人工就在本机，直接用 `http://127.0.0.1:8000/relay/r/<id>/<token>` 最稳定，无需公网隧道。
+
+## 消息通知（任务完成 / 失败 / 触发人工验证）
+
+实现位于 `autosignweb/services/notify.py`，配置在 `config/settings.yaml` 的 `notifications` 节点。
+
+- **事件类型**：`task.success`（任务完成，含 `already_signed`）、`task.failed`（任务失败）、`manual_verification.required`（触发人工验证）
+- **合并推送**：同一批（并发或连续）执行的成功任务，会在最后一个任务结束后等待 `merge_window_seconds`（默认 5 秒，期间有新任务启动则继续等待）合并成一条 `task.success` 通知，只推送一次 Webhook；失败任务不参与合并，逐条立即推送 `task.failed`。合并消息的 `title` 为 `任务完成（N 个任务）`，`content` 按行列出每个任务的名称、状态、说明与耗时，另提供 `task_count`、`tasks` 字段（各任务明细）。`merge_success: false` 可关闭合并、恢复逐条推送；服务关闭时会把缓冲区中的成功通知立即推送。
+- **人工验证通知**：消息体中固定包含 `relay_url` 字段（中转站短链接），同时带 `task_id`、`title`、`instruction` 等
+- **默认通道**：自定义 Webhook，`POST` JSON，默认 `Authorization: Bearer <NOTIFY_WEBHOOK_TOKEN>` 鉴权
+- **消息体自定义**：`body_template` 支持三种写法（自动识别）：① YAML 字典/列表（转 JSON 发送）；② JSON 字符串（单行或 `|` 多行块）；③ 纯文本模板。占位符统一为 `{{字段}}`
+- **环境变量兜底**：未配置 `notifications` 时自动读取 `NOTIFY_WEBHOOK_URL` 与 `NOTIFY_WEBHOOK_TOKEN`
+- **可扩展**：新增通道只需继承 `BaseNotifier` 并 `register_notifier("type", Cls)`，配置里写 `type` 即可（便于后续接企业微信/钉钉/飞书/邮件等）
+
+```yaml
+# config/settings.yaml
+notifications:
+  enabled: true
+  events: ["task.success", "task.failed", "manual_verification.required"]
+  merge_success: true            # 成功任务合并推送（失败任务逐条立即推送）
+  merge_window_seconds: 5        # 最后任务结束后等待无新任务的宽限期（秒）
+  providers:
+    - type: "webhook"
+      name: "custom_webhook"
+      enabled: true
+      url: ""                       # 或直接填 URL；留空读取 url_env
+      url_env: "NOTIFY_WEBHOOK_URL"
+      method: "POST"
+      auth:
+        type: "bearer"              # bearer / none
+        token: ""                   # 建议用 token_env 从 .env 读取
+        token_env: "NOTIFY_WEBHOOK_TOKEN"
+        header_name: "Authorization"
+        prefix: "Bearer"
+      timeout: 10
+      # 可用字段：event event_label title content message task_name status
+      #          relay_url task_id instruction timestamp duration_ms screenshot steps
+      body_template:
+        event: "{{event}}"
+        title: "{{title}}"
+        content: "{{content}}"
+        relay_url: "{{relay_url}}"
+        timestamp: "{{timestamp}}"
+```
+
+- 不同通道可用 `events: [...]` 单独订阅事件；`enabled: false` 可关闭单个通道或整个模块
+- 发送失败只记录日志（含 HTTP 状态/异常），不会影响登录、签到与任务结果
+- **JSON 消息体模板**：`body_template` 也可以直接写一段 JSON 字符串（最常见于对接已有 Webhook 接口）。引号内的 `"{{字段}}"` 按字符串插入并自动转义引号/换行；引号外的裸 `{{字段}}` 保留原生类型（数字、布尔、数组、对象），适合 `duration_ms`、`steps` 这类字段：
+
+```yaml
+# config/settings.yaml -> notifications.providers[0]
+body_template: |
+  {
+    "msgtype": "markdown",
+    "markdown": {
+      "content": "**{{title}}**\n{{content}}\n[打开中转页]({{relay_url}})"
+    },
+    "meta": {
+      "event": "{{event}}",
+      "task_id": "{{task_id}}",
+      "duration_ms": {{duration_ms}},
+      "steps": {{steps}},
+      "timestamp": "{{timestamp}}"
+    }
+  }
+```
+
+- 模板写成合法 JSON（`{...}` 或 `[...]`）时按 `Content-Type: application/json` 发送；模板不是 JSON 则按纯文本 `text/plain` 发送；JSON 字符串模板格式有误时启动/发送日志会有 WARNING 提示并降级为纯文本处理
+- 扩展示例（未来兼容其他推送方式）：
+
+```python
+from autosignweb.services.notify import BaseNotifier, NotifyResult, register_notifier
+
+class WeComNotifier(BaseNotifier):
+    type = "wecom"
+    def send(self, context):
+        # 自行读取 self.spec 配置并推送 context；成功返回 NotifyResult(..., ok=True)
+        ...
+
+register_notifier("wecom", WeComNotifier)
+```
+
+## AI 元素定位 / 验证码识别
+
+兼容任意 OpenAI 兼容接口，在 `.env` 配置：
+
+```bash
+AI_BASE_URL=https://api.openai.com/v1   # 或 DeepSeek/通义/Ollama 的兼容地址
+AI_API_KEY=sk-xxx
+AI_MODEL=gpt-4o-mini                     # 需支持视觉输入的模型
+```
+
+AI 定位原理：给页面可交互元素注入 `data-ai-id` 标记并截图，把元素清单 + 截图交给模型，选出目标元素。
+
+### AI 点选验证码（点哪几个图标）
+
+适合极验这类"请在下图依次点击"的点选验证码，配置 `strategy: ai_click`：
+
+```yaml
+login:
+  type: "captcha"
+  captcha:
+    strategy: "ai_click"
+    image_selector: "[class*=geetest] canvas"   # 验证码图片元素
+    click_prompt: "点击图中所有的飞机图标"
+    click_count: 2                  # 0=由 AI 自行判断数量
+    click_confirm_selector: ""      # 点选完成后的确认按钮（如有）
+    ai_click_max_retries: 2         # 失败重试次数
+    ai_click_fallback: "relay"      # 重试耗尽 → 转人工中转（none=不兜底）
+    click_humanize: true            # 拟人贝塞尔鼠标轨迹（对抗行为检测）
+```
+
+**工作原理**：截图验证码 → 视觉模型输出目标图标的归一化坐标（0-1000）→ 换算到屏幕坐标 → 拟人鼠标沿贝塞尔曲线点击（带抖动/速度变化）→ 判定是否通过。未通过则自动重试，重试耗尽后按 `ai_click_fallback` 转人工。
+
+**关于通过率**：AI 识别图标坐标没问题，但极验等行为检测还会分析鼠标轨迹、点击时序、浏览器指纹，即使坐标点对也可能被拒。所以设计了**失败自动转人工兜底**——AI 能过就全自动，过不了就平滑交给人工，不会卡死。示例见 `config/tasks/smzdm_ai_click.yaml`。
+
+> **iframe 支持**：登录表单在 iframe 内时（如 smzdm），配置 `login.frame_selector`（多层用 `>>` 分隔）。账密、提交、验证码截图/点击均在 frame 内操作；登录判定默认在主 frame（frame 销毁后跳回主站），如需在 frame 内判定设 `check_in_frame: true`。拟人点击对 iframe 内元素同样有效（`bounding_box()` 返回主页面绝对坐标）。smzdm 最稳妥的方案仍是 cookie 复用（`smzdm.yaml`）。
+
+### 多类型验证码（极验点选 + 滑块拼图 + 人工坐标 + 可扩展框架）
+
+验证码验证方式由 `captcha.strategy` 决定（`autosignweb/services/verification/strategy.py`）：
+
+| strategy | 说明 |
+| --- | --- |
+| `ai` | **仅 AI 识别**：需配置 `AI_API_KEY`；最多尝试 `ai_max_attempts` 次（默认 3），失败即返回失败 |
+| `manual` | **仅人工**：截图叠加棋盘格 → 人工回填坐标 → 程序点击/拖动（`manual_grid`），默认最多 3 次、每次 15 分钟 |
+| `auto` | **自动**：检测 `AI_API_KEY`；有 key 先 AI（最多 `ai_max_attempts` 次，默认 3）；**无 key 或 AI 连续 3 次失败 → 自动转人工** |
+| `ai_click` / `manual_grid` | 兼容旧配置（旧 AI 点选流程 / 等价 manual） |
+
+- 自动检测当前页面出现的验证类型并依次处理；**支持验证串联**（如极验点选通过后又弹腾讯滑块拼图，同一次登录里自动接着处理）
+- 内置处理器：
+  - `cloudflare_click` Cloudflare 点击验证（`basic`，AI/人工阶段都参与）：点 `gkdbtn`，等待成功图标/token；若站点因 Turnstile 600010 自动降级为 hCaptcha → 让位移交；若仍停在 Turnstile 会点其 iframe 内「Verify you are human」复选框
+  - `hcaptcha` hCaptcha 验证（`ai`）：复选框 → 挑战截图（如「Click the FOUR matching shapes」「Drag the letter…」）→ AI 识别坐标 → 点击/拖动 → Verify → 等 token/成功图标
+  - `hcaptcha_manual` hCaptcha 人工坐标（`manual`，排在 manual_grid 之前）：同样驱动整条链，挑战区域截图 + 棋盘格 → 中转页人工回填坐标（点击题 `x,y;…`，拖动题 `x1,y1 -> x2,y2`）→ 程序点击/拖动 → 未通过自动重截重发
+  - `geetest_click` 极验点选：AI 读顶部提示图标顺序 → 拟人顺序点击；点错触发滑图会自动换图重识别
+  - `tc_slider` 腾讯防水墙 TCaptcha 滑块拼图：AI 找“缺口” + DOM 拼图块坐标交叉校验 → 拟人拖拽 → 读 `#tcOperation` 状态（成功/失败/限流）
+  - `manual_grid` 人工坐标验证：棋盘格标注图 → 中转页人工回填 → 拟人点击/拖动（category=manual）
+- 配置示例：
+
+```yaml
+captcha:
+  strategy: "auto"              # ai | manual | auto
+  ai_max_attempts: 3            # ai/auto：AI 最多尝试次数；auto 失败耗尽自动转人工
+  challenge_types: ["geetest_click", "tc_slider"]  # AI 阶段启用顺序；留空=全部 AI 处理器
+  challenge_max_steps: 5        # 单次流程最多串联处理几个验证
+  slider_prompt: ""             # 滑块缺口识别提示词，留空用内置默认
+```
+
+- **扩展新验证方式**：在 `autosignweb/services/verification/` 新建处理器（继承 `BaseChallengeHandler`，实现 `detect()` / `solve()`），到 `registry.py` 的 `HANDLERS` 注册，再把 `kind` 加进 `challenge_types` 即可，全流程自动生效。
+
+## 执行流程
+
+```
+加载配置 → 打开浏览器(context含cookie) → 打开目标页
+   → 判定登录? 否→(simple/captcha/manual)登录 → 保存cookie
+   → 定位签到元素(selector/ai) → 点击 → 判定结果
+   → 记录日志(SQLite+文件) → 返回结果
+```
