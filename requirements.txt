@@ -18,3 +18,6 @@ aiofiles>=24.1.0
 
 # 定时调度
 apscheduler>=3.10.4
+
+#PIL
+Pillow
