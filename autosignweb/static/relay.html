@@ -13,7 +13,7 @@
   .sub { color: #8a8f99; font-size: 13px; margin-bottom: 16px; }
   .badge { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 12px; background: #fff3e0; color: #d46b08; margin-bottom: 12px; }
   .badge.done { background: #e8f7ee; color: #2e7d32; }
-  .instruction { background: #f0f7ff; border-left: 3px solid #3370ff; padding: 12px 14px; border-radius: 4px; font-size: 14px; line-height: 1.6; }
+  .instruction { background: #f0f7ff; border-left: 3px solid #3370ff; padding: 12px 14px; border-radius: 4px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
   .shot { width: 100%; border: 1px solid #e5e6eb; border-radius: 8px; margin: 16px 0; display: block; }
   label { display: block; font-size: 14px; font-weight: 600; margin: 18px 0 8px; }
   textarea, input[type=text] { width: 100%; padding: 12px; border: 1px solid #dcdfe6; border-radius: 8px; font-size: 14px; font-family: inherit; }
@@ -30,13 +30,14 @@
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>🔐 {{ task.title or '签到验证中转站' }}</h1>
-    <div class="sub">任务 ID：{{ task.id }} · 请按下方说明操作并提交结果</div>
+    <h1 id="title">🔐 {{ task.title or '签到验证中转站' }}</h1>
+    <div class="sub" id="taskMeta">任务 ID：{{ task.id }} · 请按下方说明操作并提交结果</div>
     <div id="status" class="badge">等待人工处理</div>
-    <div class="instruction">{{ task.instruction }}</div>
-    {% if task.image_url %}
-    <img class="shot" src="{{ task.image_url }}{{ '&' if '?' in task.image_url else '?' }}token={{ token }}" alt="验证页面截图">
-    {% endif %}
+    <div id="instruction" class="instruction">{{ task.instruction }}</div>
+    <img id="shot" class="shot"
+         src="{% if task.image_url %}{{ task.image_url }}{{ '&' if '?' in task.image_url else '?' }}token={{ token }}{% endif %}"
+         style="{% if not task.image_url %}display:none;{% endif %}"
+         alt="验证页面截图">
     {% if task.page_url %}
     <p class="hint">原页面：{{ task.page_url }}</p>
     {% endif %}
@@ -50,24 +51,125 @@
 </div>
 
 <script>
-const TASK_ID = "{{ task.id }}";
-const TOKEN = "{{ token }}";
-const answered = "{{ 'true' if task.status.value == 'answered' else 'false' }}" === "true";
+const TASK_ID = {{ task.id | tojson }};
+const TOKEN = {{ token | tojson }};
+const INITIAL = {
+  title: {{ task.title | tojson }},
+  instruction: {{ task.instruction | tojson }},
+  image_url: {{ task.image_url | tojson }},
+  answered: {{ (task.status.value == 'answered') | tojson }},
+  answer: {{ task.answer | tojson }},
+  created_at: {{ task.created_at | tojson }},
+};
 
-if (answered) {
-  document.getElementById('status').textContent = '已提交';
-  document.getElementById('status').classList.add('done');
-  document.getElementById('answer').value = "{{ task.answer }}";
-  document.getElementById('submitBtn').disabled = true;
+let currentImage = "";
+let currentAnswered = false;
+let currentCreatedAt = Number(INITIAL.created_at) || 0;
+let submitting = false;
+let redirecting = false;
+
+function imgSrc(base) {
+  if (!base) return "";
+  return base + (base.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN);
+}
+
+function setMsg(text, cls) {
+  const el = document.getElementById('msg');
+  el.className = 'msg' + (cls ? ' ' + cls : '');
+  el.textContent = text;
+}
+
+function applyState(data) {
+  if (!data) return;
+  if (data.created_at) currentCreatedAt = Number(data.created_at) || currentCreatedAt;
+  if (data.title) {
+    document.getElementById('title').textContent = '🔐 ' + data.title;
+  }
+  if (data.instruction) {
+    document.getElementById('instruction').textContent = data.instruction;
+  }
+
+  // 图片地址变化时同步刷新
+  const shot = document.getElementById('shot');
+  const imgChanged = !!data.image_url && data.image_url !== currentImage;
+  if (imgChanged) {
+    currentImage = data.image_url;
+    shot.src = imgSrc(currentImage);
+    shot.style.display = 'block';
+  }
+
+  const statusEl = document.getElementById('status');
+  const input = document.getElementById('answer');
+  const btn = document.getElementById('submitBtn');
+
+  if (data.answered) {
+    currentAnswered = true;
+    statusEl.textContent = '已提交';
+    statusEl.classList.add('done');
+    if (!submitting && typeof data.answer === 'string' && data.answer) {
+      input.value = data.answer;
+    }
+    btn.disabled = true;
+  } else {
+    currentAnswered = false;
+    statusEl.textContent = '等待人工处理';
+    statusEl.classList.remove('done');
+    if (!submitting) btn.disabled = false;
+  }
+}
+
+// 若服务端已推送更新的验证任务（失败重推或新开验证），自动跳到最新链接：
+// 旧标签页 / 旧通知链接都能自动跟上，不会再停在旧图与灰色按钮上
+async function followLatest(forceMsg) {
+  if (redirecting) return true;
+  try {
+    const resp = await fetch(
+      `/relay/api/latest?token=${encodeURIComponent(TOKEN)}&exclude=${encodeURIComponent(TASK_ID)}&since=${encodeURIComponent(currentCreatedAt || 0)}`,
+      { cache: 'no-store' }
+    );
+    if (!resp.ok) return false;
+    const d = await resp.json();
+    if (d && d.id && d.id !== TASK_ID) {
+      redirecting = true;
+      setMsg(forceMsg || '检测到新一轮验证，正在打开最新链接…', 'ok');
+      const target = TOKEN
+        ? `/relay/r/${encodeURIComponent(d.id)}/${encodeURIComponent(TOKEN)}`
+        : `/relay/task/${encodeURIComponent(d.id)}`;
+      setTimeout(() => window.location.replace(target), 300);
+      return true;
+    }
+  } catch (e) {
+    /* 忽略瞬时网络错误 */
+  }
+  return false;
+}
+
+async function poll() {
+  if (document.visibilityState === 'hidden' || submitting || redirecting) return;
+  if (await followLatest()) return;
+  try {
+    const resp = await fetch(
+      `/relay/api/task/${encodeURIComponent(TASK_ID)}?token=${encodeURIComponent(TOKEN)}`,
+      { cache: 'no-store' }
+    );
+    if (!resp.ok) return;
+    applyState(await resp.json());
+  } catch (e) {
+    /* 忽略瞬时网络错误，下个周期再试 */
+  }
 }
 
 async function submitAnswer() {
-  const answer = document.getElementById('answer').value;
-  const msg = document.getElementById('msg');
+  const input = document.getElementById('answer');
+  const answer = input.value.trim();
   const btn = document.getElementById('submitBtn');
+  if (!answer) {
+    setMsg('请先填写验证结果再提交', 'err');
+    return;
+  }
+  submitting = true;
   btn.disabled = true;
-  msg.className = 'msg';
-  msg.textContent = '提交中...';
+  setMsg('提交中...', '');
   try {
     const resp = await fetch(`/relay/api/submit?token=${encodeURIComponent(TOKEN)}`, {
       method: 'POST',
@@ -76,19 +178,42 @@ async function submitAnswer() {
     });
     const data = await resp.json();
     if (data.ok) {
-      msg.className = 'msg ok';
-      msg.textContent = '✅ 已提交，登录程序正在继续';
+      setMsg('✅ 已提交，登录程序正在继续', 'ok');
       document.getElementById('status').textContent = '已提交';
       document.getElementById('status').classList.add('done');
+      currentAnswered = true;
+      // 保持禁用；若拖动失败会有新一轮任务推送，页面会自动跳转过去
     } else {
       throw new Error(data.detail || '提交失败');
     }
   } catch (e) {
-    msg.className = 'msg err';
-    msg.textContent = '提交失败：' + e.message;
+    setMsg('提交失败：' + e.message, 'err');
+    currentAnswered = false;
     btn.disabled = false;
+    // 链接已失效/已过期时自动跟到最新一轮
+    followLatest();
+  } finally {
+    submitting = false;
   }
 }
+
+// 图片加载失败：可能是旧任务图片被清理，尝试自动跳到最新验证
+document.getElementById('shot').addEventListener('error', () => {
+  if (currentImage) {
+    setMsg('验证图片加载失败（可能已过期或已被清理），正在查找最新验证…', 'err');
+    followLatest();
+  }
+});
+document.getElementById('shot').addEventListener('load', () => {
+  const msgEl = document.getElementById('msg');
+  if (msgEl.classList.contains('err') && msgEl.textContent.indexOf('验证图片加载失败') === 0) {
+    setMsg('', '');
+  }
+});
+
+applyState(INITIAL);
+setInterval(poll, 2000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 </script>
 </body>
 </html>

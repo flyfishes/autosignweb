@@ -88,10 +88,17 @@ class GeetestClickHandler(BaseChallengeHandler):
                 log.error("点选验证码截图失败：%s", exc)
                 return False
 
-            # 2) AI 识别目标坐标（顺序即提示顺序）
-            clicks = ai.recognize_click_targets(shot, cfg.click_prompt, cfg.click_count)
+            # 2) AI 识别目标坐标：先单独读顶部提示图标，再按提示顺序在主图定位
+            grid_shot, header_shot, min_y = self._prepare_click_images(shot)
+            clicks = ai.recognize_click_sequence(
+                grid_shot,
+                header_shot,
+                cfg.click_prompt,
+                cfg.click_count,
+                min_y=min_y,
+            )
             if not clicks:
-                log.warning("AI 未识别出目标坐标，刷新换一张")
+                log.warning("AI 未识别出与顶部提示一致的点选序列，刷新换一张")
                 self._refresh_captcha()
                 continue
 
@@ -143,6 +150,35 @@ class GeetestClickHandler(BaseChallengeHandler):
         return False
 
     # ---------- 辅助 ----------
+    @staticmethod
+    def _prepare_click_images(shot: Path) -> tuple[Path, Path, int]:
+        """生成 AI 双图输入：顶部提示区放大图 + 带浅色网格的整图。
+
+        返回 (整图路径, 提示区路径, 提示区下边界的千分比 y)；网格仅用于视觉定位，
+        不覆盖原截图，原图仍用于换图差异对比。
+        """
+        from PIL import Image, ImageDraw
+
+        with Image.open(shot) as src:
+            im = src.convert("RGB")
+        w, h = im.size
+        header_h = min(60, max(28, int(h * 0.13)))
+        header = shot.with_name("captcha_click_header.png")
+        im.crop((0, 0, w, header_h)).resize((w * 3, header_h * 3)).save(header)
+
+        grid = shot.with_name("captcha_click_grid.png")
+        # 半透明网格只覆盖主图区，避免遮挡顶部提示图标和主图细节
+        layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(layer)
+        for i in range(1, 10):
+            x = round(w * i / 10)
+            y = round(h * i / 10)
+            draw.line([(x, header_h), (x, h)], fill=(255, 255, 255, 48), width=1)
+            if y >= header_h:
+                draw.line([(0, y), (w, y)], fill=(255, 255, 255, 48), width=1)
+        Image.alpha_composite(im.convert("RGBA"), layer).convert("RGB").save(grid)
+        return grid, header, int(header_h / h * 1000) + 15
+
     def _refresh_captcha(self) -> None:
         """刷新极验验证码；兼容限流后的"请点击此处重试"按钮，短超时不阻塞。"""
         cfg = self.config

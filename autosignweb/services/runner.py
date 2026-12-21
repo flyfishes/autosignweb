@@ -58,7 +58,14 @@ def run_task(task: TaskConfig, headless: bool | None = None) -> TaskResult:
     task_started()
     try:
         try:
-            with BrowserManager(task.cookie_file, headless=headless) as bm:
+            effective_headless = (
+                task.browser_headless if task.browser_headless is not None else headless
+            )
+            with BrowserManager(
+                task.cookie_file,
+                headless=effective_headless,
+                channel=task.browser_channel,
+            ) as bm:
                 bm.open(task.url)
                 record("已打开目标页面")
                 if solve_waf_text(bm.page):
@@ -130,6 +137,9 @@ def run_task(task: TaskConfig, headless: bool | None = None) -> TaskResult:
                     screenshot = bm.screenshot(
                         PROJECT_ROOT / "data" / "screenshots" / task.name / "result.png"
                     )
+
+                    timeout_close = int(get_settings().timeouts.get("debug_close_browser", 0) * 1000)
+                    if timeout_close>0: bm.wait_for_close(timeout_close)
 
         except Exception as exc:  # noqa: BLE001
             log.exception("[%s] 任务执行异常", task.name)

@@ -1,0 +1,72 @@
+# ============================================================
+# HDArea（hdarea.club）每日签到
+#
+# 登录方式 login.type: auto
+#   1) cookie 有效 → 直接复用会话
+#   2) 配置了 HDAREA_USER / HDAREA_PASS → 账号密码登录（用户名是登录名，不是注册邮箱）
+#   3) 都不符合 → 直接失败
+#
+# 字符串验证码：
+#   - 登录页/签到页若出现图片验证码，自动检测 <img> + <input> 组合；
+#     strategy: ai 先用 AI 识别（最多 3 次），失败自动转人工中转回填。
+#   - 站点当前未强制显示验证码；未配置 image_selector/input_selector 时按常见写法自动探测。
+#
+# 签到：首页「[签到]」链接 → POST sign_in.php；
+#   未签名为 span#sign_in > a，已签名为 span#sign_in_done。
+#
+# 环境变量（.env）：HDAREA_USER / HDAREA_PASS
+# ============================================================
+name: "hdarea_daily_sign"
+enabled: true
+url: "https://hdarea.club/index.php"
+cookie_file: "hdarea.json"
+
+login:
+  type: "auto"
+  url: "https://hdarea.club/login.php?returnto=torrents.php"
+  frame_selector: ""
+  check_in_frame: false
+  # 已登录：首页出现「退出」链接 / 欢迎回来
+  check_selector: 'a[href*="logout.php"]'
+  check_text_contains: "欢迎回来"
+  wait_after_ms: 2000
+
+  fields:
+    - selector: '#username'
+      value_env: "HDAREA_USER"
+    - selector: '#password'
+      value_env: "HDAREA_PASS"
+
+  submit:
+    selector: 'input[type="submit"][value="登录"]'
+    action: "click"
+
+  captcha:
+    enabled: true
+    strategy: "ai"                 # 字符串验证码：AI 识别，失败转人工中转
+    ai_max_attempts: 3
+    prompt: "请识别图片中的字符串验证码，只输出字母和数字，不要输出其它文字或解释。"
+    image_selector: ""             # 留空=自动探测常见验证码图片
+    input_selector: ""             # 留空=自动探测常见验证码输入框
+    refresh_selector: ""           # 换一张按钮（如站点提供）
+    ai_click_fallback: "relay"     # AI 失败兜底人工中转
+
+checkin:
+  locator:
+    strategy: "selector"
+    type: "css"
+    value: 'span#sign_in a'
+    index: 0
+  action: "click"
+  success:
+    selector: '#sign_in_done'
+    state: "visible"
+  already_signed:
+    selector: '#sign_in_done'
+    state: "visible"
+  # 签到页若也有字符串验证码，复用 login.captcha
+  captcha: null
+
+schedule:
+  enabled: false
+  cron: "0 8 * * *"

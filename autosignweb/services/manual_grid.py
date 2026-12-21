@@ -48,12 +48,21 @@ def draw_chess_grid(
     *,
     step: int = 50,
     major_every: int = 5,
+    minor_rgba: tuple[int, int, int, int] = _MINOR_LINE,
+    major_rgba: tuple[int, int, int, int] = _MAJOR_LINE,
+    light_tile_rgba: tuple[int, int, int, int] = _LIGHT_TILE,
+    dark_tile_rgba: tuple[int, int, int, int] = _DARK_TILE,
+    label_bg_rgba: tuple[int, int, int, int] = _LABEL_BG,
+    minor_width: int = 1,
+    major_width: int = 2,
+    label_font_size: int | None = None,
 ) -> dict:
     """把截图画成带棋盘格栅线的标注图，返回 {width, height, step, major_step}。
 
     - 棋盘格：相邻格子交替浅色/暗色半透明，便于人工分辨格子
     - 栅线：每 step 像素一条细线；每 major_every 格一条加粗主栅线并标注坐标刻度
     - 刻度：顶部标 x 坐标、左侧标 y 坐标（单位 px，与页面坐标 1:1）
+    - 颜色/线宽/字号可通过参数覆盖（默认保持原有风格，调用方可按需调淡）
     """
     step = max(8, int(step))
     major_every = max(1, int(major_every))
@@ -71,28 +80,29 @@ def draw_chess_grid(
         for gx in range(cols):
             x0, y0 = gx * step, gy * step
             x1, y1 = min(w, x0 + step), min(h, y0 + step)
-            draw.rectangle([x0, y0, x1, y1], fill=_LIGHT_TILE if (gx + gy) % 2 == 0 else _DARK_TILE)
+            draw.rectangle([x0, y0, x1, y1],
+                           fill=light_tile_rgba if (gx + gy) % 2 == 0 else dark_tile_rgba)
 
     # 2) 栅线：先画全部细栅线，再画加粗主栅线（保证主线交叉处不被细线覆盖）
     for gx in range(cols + 1):
         if gx % major_every == 0:
             continue
         x = min(w - 1, gx * step)
-        draw.line([(x, 0), (x, h)], fill=_MINOR_LINE, width=1)
+        draw.line([(x, 0), (x, h)], fill=minor_rgba, width=minor_width)
     for gy in range(rows + 1):
         if gy % major_every == 0:
             continue
         y = min(h - 1, gy * step)
-        draw.line([(0, y), (w, y)], fill=_MINOR_LINE, width=1)
+        draw.line([(0, y), (w, y)], fill=minor_rgba, width=minor_width)
     for gx in range(0, cols + 1, major_every):
         x = min(w - 1, gx * step)
-        draw.line([(x, 0), (x, h)], fill=_MAJOR_LINE, width=2)
+        draw.line([(x, 0), (x, h)], fill=major_rgba, width=major_width)
     for gy in range(0, rows + 1, major_every):
         y = min(h - 1, gy * step)
-        draw.line([(0, y), (w, y)], fill=_MAJOR_LINE, width=2)
+        draw.line([(0, y), (w, y)], fill=major_rgba, width=major_width)
 
     # 3) 主栅线坐标刻度：顶部 x、左侧 y
-    font_size = max(11, min(16, int(step * 0.42)))
+    font_size = label_font_size or max(11, min(16, int(step * 0.42)))
     font = _load_font(font_size)
 
     def _label(x: int, y: int, text: str) -> None:
@@ -100,7 +110,7 @@ def draw_chess_grid(
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         lx = min(max(x, 0), max(0, w - tw - 4))
         ly = min(max(y, 0), max(0, h - th - 4))
-        draw.rectangle([lx, ly, lx + tw + 4, ly + th + 4], fill=_LABEL_BG)
+        draw.rectangle([lx, ly, lx + tw + 4, ly + th + 4], fill=label_bg_rgba)
         draw.text((lx + 2 - bbox[0], ly + 2 - bbox[1]), text, font=font, fill=_LABEL_FG)
 
     for gx in range(0, cols + 1, major_every):

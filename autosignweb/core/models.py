@@ -257,6 +257,10 @@ class TaskConfig(BaseModel):
     enabled: bool = True
     url: str
     cookie_file: str = ""
+    # 浏览器运行参数（不填则沿用全局 settings / API 参数）
+    # 部分站点（如 PTHOME）必须用系统 Chrome + 有头模式才能过 Cloudflare 挑战
+    browser_channel: str = ""             # 如 chrome / msedge
+    browser_headless: bool | None = None  # 显式指定时优先于 API 参数与 settings
     login: LoginConfig = Field(default_factory=LoginConfig)
     checkin: CheckinConfig
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -18,7 +19,12 @@ log = get_logger()
 
 
 class BrowserManager:
-    def __init__(self, cookie_file: str = "", headless: Optional[bool] = None) -> None:
+    def __init__(
+        self,
+        cookie_file: str = "",
+        headless: Optional[bool] = None,
+        channel: str = "",
+    ) -> None:
         settings = get_settings()
         self.cookie_path = (
             PROJECT_ROOT / settings.paths.get("cookies_dir", "cookies") / cookie_file
@@ -26,6 +32,9 @@ class BrowserManager:
             else None
         )
         self.headless = settings.browser.headless if headless is None else headless
+        # 部分站点（如 PTHOME）的 Cloudflare 挑战在 Playwright 内置 chromium 下会循环 401，
+        # 需要用系统 Chrome/Edge（channel=chrome/msedge）且有头模式才能通过。
+        self.channel = (channel or "").strip()
         self.slow_mo = settings.browser.slow_mo
         self.viewport = settings.browser.viewport
         self.ignore_https_errors = settings.browser.ignore_https_errors
@@ -39,12 +48,21 @@ class BrowserManager:
     # ---------- 生命周期 ----------
     def start(self) -> "BrowserManager":
         self._pw = sync_playwright().start()
-        self.browser = self._pw.chromium.launch(headless=self.headless, slow_mo=self.slow_mo)
+        launch_kwargs: dict = {
+            "headless": self.headless,
+            "slow_mo": self.slow_mo,
+        }
+        if self.channel:
+            launch_kwargs["channel"] = self.channel
+            launch_kwargs["args"] = ["--disable-blink-features=AutomationControlled"]
+        self.browser = self._pw.chromium.launch(**launch_kwargs)
         context_opts = {
             "viewport": self.viewport,
             "ignore_https_errors": self.ignore_https_errors,
         }
-        if self.user_agent:
+        # 使用系统 Chrome/Edge 时不要覆盖 UA：自定义 UA 与实际浏览器版本不一致会触发
+        # Cloudflare Turnstile 循环验证（PTHOME 实测卡在 401）。
+        if self.user_agent and not self.channel:
             context_opts["user_agent"] = self.user_agent
 
         # 存在 cookie 则加载到上下文
@@ -64,6 +82,28 @@ class BrowserManager:
         timeout = get_settings().timeouts.get("page_load", 30) * 1000
         log.info("打开页面：%s", url)
         self.page.goto(url, wait_until=wait_until, timeout=timeout)
+        self._wait_cloudflare()
+
+    def _wait_cloudflare(self, timeout: int = 60) -> bool:
+        """等待 Cloudflare  interstitial 挑战自动完成，避免后续操作落在挑战页上。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                title = self.page.title()
+            except Exception:  # noqa: BLE001
+                title = ""
+            # Cloudflare 中间页标题会先变成 "Loading https://..."，此时 DOM 尚未就绪，
+            # 必须继续等待，否则验证码/登录表单还没渲染就开始填表。
+            if (
+                "Just a moment" not in title
+                and "Attention Required" not in title
+                and not title.startswith("Loading ")
+            ):
+                self.page.wait_for_timeout(500)
+                return True
+            self.page.wait_for_timeout(1000)
+        log.warning("Cloudflare 挑战等待 %ds 后仍未完成", timeout)
+        return False
 
     def save_cookies(self) -> Optional[str]:
         """保存当前会话状态（含 cookies + localStorage）到文件。"""
@@ -110,6 +150,11 @@ class BrowserManager:
             return
         self.context.add_cookies(cookies)
         log.info("已注入 %d 条人工提供的 cookie", len(cookies))
+	
+    def wait_for_close(self,sleep_time_ms:int) -> None:
+        """页面空等待，用于调试"""
+        assert self.page is not None, "请先调用 start()"
+        self.page.wait_for_timeout(sleep_time_ms)
 
     def __enter__(self) -> "BrowserManager":
         return self.start()

@@ -125,6 +125,33 @@ class RelayHub:
         log.info("创建中转任务 %s：%s", item.id, title)
         return item
 
+    def close_task(self, task_id: str, note: str = "验证已结束") -> bool:
+        """关闭未答复的中转任务（标记过期，不再出现在 pending 列表）。
+
+        已答复（已有人工结果）的任务保持不变；用于新一轮重推时把上一轮旧任务置为过期，
+        旧页面轮询发现后会自动跳转到最新一轮任务。
+        """
+        row = self._fetch_row(task_id)
+        if row is None:
+            return False
+        if row["answered_at"]:
+            return False
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE relay_tasks SET answer = ?, answered_at = ? WHERE id = ?"
+                " AND (answered_at IS NULL OR answered_at = 0)",
+                (note, now, task_id),
+            )
+        with self._lock:
+            item = self._items.get(task_id)
+            if item is not None:
+                item.answer = note
+                item.answered_at = now
+                item.event.set()
+        log.info("中转任务 %s 已关闭：%s", task_id, note)
+        return True
+
     def wait_for_answer(self, task_id: str, timeout: float) -> str:
         item = self._items.get(task_id)
         if item is None:
@@ -157,45 +184,55 @@ class RelayHub:
 
     # ---------- 供 Web 路由调用 ----------
     def submit_answer(self, task_id: str, answer: str) -> bool:
+        """提交人工结果；任务不存在、已答复或已过期关闭时返回 False，不覆盖已有结果。"""
+        row = self._fetch_row(task_id)
+        if row is None:
+            return False
+        if row["answered_at"]:
+            return False
         now = time.time()
-        with self._lock:
-            item = self._items.get(task_id)
-        if item is None:
-            row = self._fetch_row(task_id)
-            if row is None:
-                return False
-            item = self._row_to_item(row)
-            with self._lock:
-                self._items[task_id] = item
         with self._connect() as conn:
-            conn.execute(
-                "UPDATE relay_tasks SET answer = ?, answered_at = ? WHERE id = ?",
+            cur = conn.execute(
+                "UPDATE relay_tasks SET answer = ?, answered_at = ? WHERE id = ?"
+                " AND (answered_at IS NULL OR answered_at = 0)",
                 (answer, now, task_id),
             )
-        item.answer = answer
-        item.answered_at = now
-        item.event.set()
+            if cur.rowcount == 0:
+                return False
+        with self._lock:
+            item = self._items.get(task_id)
+            if item is None:
+                item = self._row_to_item(row)
+                self._items[task_id] = item
+            item.answer = answer
+            item.answered_at = now
+            item.event.set()
         log.info("中转任务 %s 收到人工反馈", task_id)
         return True
 
     def get(self, task_id: str) -> RelayItem | None:
-        item = self._items.get(task_id)
-        if item is not None:
-            # 同步可能由其它进程写入的反馈
-            if not item.event.is_set():
-                row = self._fetch_row(task_id)
-                if row is not None and row["answered_at"]:
-                    item.answer = row["answer"] or ""
-                    item.answered_at = row["answered_at"]
-                    item.event.set()
-            return item
         row = self._fetch_row(task_id)
-        if row is None:
-            return None
-        item = self._row_to_item(row)
         with self._lock:
-            self._items[task_id] = item
-        return item
+            item = self._items.get(task_id)
+            if row is None:
+                return item
+            if item is None:
+                item = self._row_to_item(row)
+                self._items[task_id] = item
+                return item
+            # 始终以 DB 为准同步可变字段与答复状态，避免跨进程缓存陈旧：
+            # 其它进程可能刚提交了答复，或刚创建/关闭了任务
+            item.title = row["title"] or ""
+            item.instruction = row["instruction"] or ""
+            item.image_url = row["image_url"] or ""
+            item.page_url = row["page_url"] or ""
+            item.answer = row["answer"] or ""
+            item.answered_at = row["answered_at"] or 0
+            if item.answered_at:
+                item.event.set()
+            elif item.event.is_set():
+                item.event.clear()
+            return item
 
     def list_pending(self) -> list[dict[str, Any]]:
         with self._connect() as conn:

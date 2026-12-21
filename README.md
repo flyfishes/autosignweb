@@ -10,6 +10,8 @@
 | 登录状态判定 | 元素存在 / URL 包含 / 文本包含，命中任一即视为已登录 |
 | 三级登录策略 | `simple` 账密直登 · `captcha` 动态验证码(文本AI/点选AI/中转/等待) · `manual` 人工中转 |
 | AI 点选验证码 | `strategy: ai_click` — 视觉模型识别目标坐标 + 拟人贝塞尔轨迹点击，失败自动转人工兜底 |
+| 东方财富滑块 | `em_slider` 处理器：渲染图差分 + 同高度过滤定位缺口，拟人拖动；支持人工中转标注图与失败重推 |
+| 多验证码编排 | 自动检测页面当前验证类型并串联处理（如极验点选通过后接着弹滑块） |
 | 两种元素定位 | `selector` CSS/XPath/文本/角色 · `ai` 大模型语义判断目标元素 |
 | 公网中转站 | 验证页截图推送到公网页面，人工答题后回传，驱动登录继续 |
 | 结果反馈 | 执行日志落 SQLite + 文件，Web 界面查看 |
@@ -22,19 +24,25 @@
 ```
 autosignweb/
 ├── config/
-│   ├── settings.yaml          # 全局配置（浏览器、路径、超时、端口）
+│   ├── settings.yaml          # 全局配置（浏览器、路径、超时、端口、通知）
 │   └── tasks/*.yaml           # 任务配置
 ├── autosignweb/
 │   ├── core/                  # 配置/模型/日志/存储
 │   ├── browser/manager.py     # 浏览器与 cookie 管理
 │   ├── auth/                  # 三级登录策略
 │   ├── locator/               # CSS/XPath + AI 定位
-│   ├── services/              # AI 客户端 / 签到 / 编排 / 中转核心
+│   ├── services/
+│   │   ├── verification/      # 验证码处理器（em_slider / tc_slider / geetest_click / hcaptcha / ...）
+│   │   ├── manual_grid.py     # 坐标网格标注图绘制
+│   │   ├── relay.py           # 中转任务核心（SQLite 持久化 + 多候选测速）
+│   │   └── notify.py          # 消息通知
 │   ├── api/                   # 主 API + 中转站路由
 │   └── static/                # 管理页 + 中转页
-├── data/                      # 运行时：cookie/截图/SQLite
+├── tools/                     # 调试/验证脚本（东方财富滑块）
+├── data/                      # 运行时：relay.db / results.db / 截图 / 中转标注图
 ├── cookies/                   # cookie 存储
-└── logs/                      # 执行日志
+├── logs/                      # 执行日志
+└── output/                    # 生成的文档（构建中间产物 + docx）
 ```
 
 ## 快速开始
@@ -42,8 +50,12 @@ autosignweb/
 ### 1. 安装依赖
 
 ```bash
+set PYTHONUTF8=1
 pip install -r requirements.txt
 python -m playwright install chromium
+or
+set PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
+playwright install chromium
 ```
 
 ### 2. 配置环境变量
@@ -73,7 +85,7 @@ API：
 
 ## 公网中转站（人工验证码）
 
-需要公网可达才能让人在外部访问验证页面。提供两种隧道方案：
+需要公网可达才能让人在外部访问验证页面。提供三种隧道方案：
 
 ### 方案 A：cloudflared（首选，但数据中心 IP 可能被 429 限流）
 
@@ -81,7 +93,7 @@ API：
 tools\cloudflared.exe tunnel --no-autoupdate --url http://127.0.0.1:8000
 ```
 得到 `https://xxx.trycloudflare.com`。若报 `provisioning failed with status 429`，说明当前出口 IP
-被 Cloudflare 限流（数据中心 IP 常见），改用方案 B。
+被 Cloudflare 限流（数据中心 IP 常见），改用方案 B / C。
 
 ### 方案 B：localhost.run 自动重连隧道（无需账号/密钥）
 
@@ -91,6 +103,16 @@ bash start_tunnel_lhr.sh
 脚本会自动重连，公网地址写入 `logs/localhost_run_full.log`（用 `grep https:// ... | tail -1` 查看）。
 免费层有带宽限速，频繁访问会临时断连，脚本会自动恢复。**适合低频人工验证场景**。
 
+### 方案 C：pinggy 自动重连 + 自动同步 .env（解决免费隧道 60 分钟过期）
+
+```bash
+bash start_tunnel_auto.sh
+```
+脚本保持常驻：pinggy 免费隧道每 60 分钟断开时自动重连，解析新地址并写回 `.env` 的
+`RELAY_PUBLIC_BASE_URLS`（逗号分隔的候选列表）。`relay.py` 会对候选地址并发测速
+（`GET /api/health`，pinggy 请求带 `X-Pinggy-No-Screen-Cookie: true` 跳过警示页），
+优先选最快可达者，结果缓存 5 分钟，所以隧道换代后无需立刻重启服务。
+
 ### 稳定方案（生产推荐）
 
 - Cloudflare **named tunnel**（需 Cloudflare 账号，免费，域名固定）
@@ -99,12 +121,40 @@ bash start_tunnel_lhr.sh
 
 ### 使用方式
 
-把隧道公网地址填入 `.env` 的 `RELAY_PUBLIC_BASE_URL`。任务需要人工验证时，系统会生成
-`https://<公网地址>/relay/task/<id>?token=<RELAY_TOKEN>` 链接，通过 webhook 推送。
-人工打开链接、查看截图、提交结果即可。
+把隧道公网地址填入 `.env` 的 `RELAY_PUBLIC_BASE_URLS`（支持逗号/空格分隔多个候选；
+兼容旧的单值 `RELAY_PUBLIC_BASE_URL`）。任务需要人工验证时，系统会生成短链接
+`https://<公网地址>/relay/r/<task_id>/<token>`（token 放在路径里，避免查询串被聊天工具截断），
+通过 webhook 推送。人工打开链接、查看截图、提交结果即可。
 
 > 安全提示：务必把 `RELAY_TOKEN` 改为随机串；中转页面与接口均校验该 token。
 > 若人工就在本机，直接用 `http://127.0.0.1:8000/relay/r/<id>/<token>` 最稳定，无需公网隧道。
+
+### 中转页行为
+
+- 每 2 秒轮询一次任务状态，**检测到更新的待处理任务自动跳转到最新链接**（只向前跳，不会回跳旧任务）
+- 图片地址变化时自动换图并恢复提交按钮；图片加载失败（旧任务图已清理/过期）会提示并尝试跳转最新任务
+- 提交后按钮置灰并显示"已提交"；链接已失效、已提交或已过期时提交返回 **409**，页面提示并自动跟随最新一轮
+- 中转页、任务状态与图片响应均带 `Cache-Control: no-store`，避免浏览器缓存旧图/旧页面
+
+### 中转站接口（均需 `token` 鉴权）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /relay/r/{task_id}/{token}` | 中转页短链接（通知里推送的地址） |
+| `GET /relay/task/{task_id}?token=` | 中转页长链接（兼容旧链接） |
+| `GET /relay/image/{name}?token=` | 验证截图 / 标注图（仅 `data/` 下文件） |
+| `GET /relay/api/task/{task_id}?token=` | 任务状态与最新图片地址（供页面轮询） |
+| `GET /relay/api/latest?token=&exclude=&since=` | 更新的待处理任务（自动跟随用；只看 `since` 之后、15 分钟内且图片存在的任务） |
+| `POST /relay/api/submit?token=` | 提交人工结果；已提交/已过期返回 409，不覆盖已有答案 |
+| `GET /relay/api/pending?token=` | 当前待处理任务列表 |
+| `POST /relay/api/create?token=` | 创建中转任务并触发人工验证通知（供外部集成） |
+
+### 运维注意
+
+- **等待人工回填期间不要重启服务**：重启会中断进程内等待 `wait_for_answer` 的验证流程，旧任务此后无人消费
+- **不要删除仍有待处理任务的标注图**：清理 `data/em_manual_grid_*.png` 前先查 `relay_tasks` 中
+  `answered_at=0` 的任务，至少保留其 `image_url` 对应文件
+- 失败重推时每一轮都会新建独立任务与新链接，上一轮未答复任务自动标记过期并关闭
 
 ## 消息通知（任务完成 / 失败 / 触发人工验证）
 
@@ -112,7 +162,7 @@ bash start_tunnel_lhr.sh
 
 - **事件类型**：`task.success`（任务完成，含 `already_signed`）、`task.failed`（任务失败）、`manual_verification.required`（触发人工验证）
 - **合并推送**：同一批（并发或连续）执行的成功任务，会在最后一个任务结束后等待 `merge_window_seconds`（默认 5 秒，期间有新任务启动则继续等待）合并成一条 `task.success` 通知，只推送一次 Webhook；失败任务不参与合并，逐条立即推送 `task.failed`。合并消息的 `title` 为 `任务完成（N 个任务）`，`content` 按行列出每个任务的名称、状态、说明与耗时，另提供 `task_count`、`tasks` 字段（各任务明细）。`merge_success: false` 可关闭合并、恢复逐条推送；服务关闭时会把缓冲区中的成功通知立即推送。
-- **人工验证通知**：消息体中固定包含 `relay_url` 字段（中转站短链接），同时带 `task_id`、`title`、`instruction` 等
+- **人工验证通知**：消息体中固定包含 `relay_url` 字段（中转站短链接），同时带 `task_id`、`title`、`instruction` 等；失败重推时每轮推送新的 `relay_url`，旧页面会自动跟随到最新一轮
 - **默认通道**：自定义 Webhook，`POST` JSON，默认 `Authorization: Bearer <NOTIFY_WEBHOOK_TOKEN>` 鉴权
 - **消息体自定义**：`body_template` 支持三种写法（自动识别）：① YAML 字典/列表（转 JSON 发送）；② JSON 字符串（单行或 `|` 多行块）；③ 纯文本模板。占位符统一为 `{{字段}}`
 - **环境变量兜底**：未配置 `notifications` 时自动读取 `NOTIFY_WEBHOOK_URL` 与 `NOTIFY_WEBHOOK_TOKEN`
@@ -240,6 +290,7 @@ login:
   - `hcaptcha_manual` hCaptcha 人工坐标（`manual`，排在 manual_grid 之前）：同样驱动整条链，挑战区域截图 + 棋盘格 → 中转页人工回填坐标（点击题 `x,y;…`，拖动题 `x1,y1 -> x2,y2`）→ 程序点击/拖动 → 未通过自动重截重发
   - `geetest_click` 极验点选：AI 读顶部提示图标顺序 → 拟人顺序点击；点错触发滑图会自动换图重识别
   - `tc_slider` 腾讯防水墙 TCaptcha 滑块拼图：AI 找“缺口” + DOM 拼图块坐标交叉校验 → 拟人拖拽 → 读 `#tcOperation` 状态（成功/失败/限流）
+  - `em_slider` 东方财富滑块：自动模式走渲染图差分定位缺口 + 同高度过滤 + 拟人拖动（失败刷新，低置信度 AI 辅助兜底）；人工中转模式见下节
   - `manual_grid` 人工坐标验证：棋盘格标注图 → 中转页人工回填 → 拟人点击/拖动（category=manual）
 - 配置示例：
 
@@ -253,6 +304,56 @@ captcha:
 ```
 
 - **扩展新验证方式**：在 `autosignweb/services/verification/` 新建处理器（继承 `BaseChallengeHandler`，实现 `detect()` / `solve()`），到 `registry.py` 的 `HANDLERS` 注册，再把 `kind` 加进 `challenge_types` 即可，全流程自动生效。
+
+## 东方财富滑块（em_slider）
+
+实现位于 `autosignweb/services/verification/em_slider.py`，已在 `registry.py` 注册为 `kind="em_slider"`
+（默认 AI 类处理器）。测试页：`https://i.eastmoney.com/websitecaptcha/slidervalid`，真实站点通常在
+`div.popwscps_d iframe` 内，处理器会自动探测 iframe / 主页面。
+
+> 配置：任务 YAML 中 `captcha.strategy` 设为 `ai` 或 `auto` 即可启用自动模式；若填写了
+> `challenge_types`，需要包含 `"em_slider"`（留空表示启用全部 AI 处理器）。
+> 人工中转 `solve_manual()` 目前在 `tools/manual_verify_em_slider.py` 中调用，尚未注册为
+> `category="manual"` 处理器，`strategy: manual` 不会自动命中它。
+
+### 自动模式 `solve()`
+
+1. 点击手柄激活验证码，注入清洗 CSS（**不能**去掉 `transform`，东财靠 `translateX` 移动拼图块）
+2. 对**浏览器渲染后**的 `.em_cut_fullbg` / `.em_cut_bg` 元素截图（源图是乱序竖条拼接，不能直接下载原图）
+3. 差分 + 阈值 + 连通域找缺口候选，再按拼图块所在高度水平带过滤（同高度 IoU + 中心距重排），剔除伪装缺口
+4. 拟人拖动：`dx = (box.x + gap_x) - slice_left - DRAG_OFFSET(5)`（5px 为实测标定偏移）
+5. 成功判定用页面提示与风控接口；失败点刷新换图重试；命中"错误次数过多"等拦截文案先恢复再继续；
+   低置信度时用 AI 辅助识别缺口 x 兜底
+
+### 人工中转模式 `solve_manual(timeout=300, max_attempts=3, grid_step=20)`
+
+1. 激活后切换到「缺口图 `.em_cut_bg` + 拼图块 `.em_slice`」可见再截图（默认 `.em_cut_fullbg` 盖在最上层，
+   直接截看不到缺口）；截完恢复图层
+2. 生成带坐标网格的标注图（`manual_grid.draw_chess_grid`，1px 淡黄线 + 淡棋盘底纹 + 小号刻度），
+   同时在有头页面叠加坐标网格（`pointer-events:none`，不影响拖动）
+3. 每一轮**新建独立中转任务**：新 `task_id`、新链接、新标注图，通过 webhook 推送人工验证通知；
+   上一轮未答复任务 `close_task()` 标记过期，旧页面轮询到新任务后自动跳转
+4. 等待人工回填（`hub.wait_for_answer`）→ 解析 → 拟人拖动 → 成功判定；失败则刷新换图进入下一轮；
+   流程结束在 `finally` 中关闭仍未答复的任务
+
+人工回填格式：
+
+| 输入 | 含义 |
+| --- | --- |
+| `152` / `x=152` / `152,90` | 缺口左边缘 x 坐标（取第一个数） |
+| `dx:140` | 直接指定拖动距离（像素） |
+
+拖动距离同样按 `dx = (box.x + gap_x) - slice_left - 5` 换算（`dx:` 形式直接使用给定值）。
+
+### 调试 / 验证脚本
+
+| 命令 | 说明 |
+| --- | --- |
+| `python tools/verify_em_slider.py` | 直接调用 `solve()`，走完整自动流程（默认有头，`--headless` / `--rounds` / `--shots off`） |
+| `python tools/manual_verify_em_slider.py` | 调用 `solve_manual()`，生成标注图并推送人工验证（`--timeout` / `--attempts` / `--step` / `--local`） |
+
+脚本均从项目根目录执行，前置条件：已安装 `opencv-python-headless`、`numpy` 与 Playwright Chromium；
+人工模式还需本机服务已启动（`python -m autosignweb.main`）或配置可用的公网隧道。
 
 ## 执行流程
 

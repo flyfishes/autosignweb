@@ -1,3 +1,5 @@
+#set PYTHONUTF8=1
+
 # Web 服务
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
@@ -19,5 +21,7 @@ aiofiles>=24.1.0
 # 定时调度
 apscheduler>=3.10.4
 
-#PIL
+# 图像处理 / 验证码识别
 Pillow
+numpy>=1.26
+opencv-python-headless>=4.9

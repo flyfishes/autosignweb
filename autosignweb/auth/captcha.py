@@ -22,6 +22,7 @@ from ..services.verification import (
     detect_challenge,
     is_challenge_strategy,
     solve_challenges,
+    solve_text_captcha_if_present,
 )
 from .base import BaseLogin
 
@@ -48,9 +49,9 @@ class CaptchaLogin(BaseLogin):
             return self._run_strategy_flow()
 
         if strategy == "ai":
-            self._solve_by_ai()
+            self._solve_text_captcha()
         elif strategy == "relay":
-            self._solve_by_relay()
+            self._solve_text_captcha(force_manual=True)
         elif strategy == "wait":
             self.page.wait_for_timeout(cfg.wait_seconds * 1000)
         else:
@@ -63,9 +64,9 @@ class CaptchaLogin(BaseLogin):
         if not self.is_logged_in():
             log.info("首次提交后未登录，尝试处理二次验证码")
             if strategy == "ai":
-                self._solve_by_ai()
+                self._solve_text_captcha()
             elif strategy == "relay":
-                self._solve_by_relay()
+                self._solve_text_captcha(force_manual=True)
             self._submit()
             self._wait_after()
 
@@ -197,7 +198,17 @@ class CaptchaLogin(BaseLogin):
         """兼容旧接口：委托编排器自动识别并处理页面上的验证（极验点选 / 滑块拼图 / …）。"""
         return self._build_orchestrator().run()
 
-    # ---------- AI 文本验证码 ----------
+    # ---------- 文本验证码（字符串图片） ----------
+    def _solve_text_captcha(self, *, force_manual: bool = False) -> bool:
+        """登录页/提交后出现的字符串验证码：没有则直接通过，有则 AI 识别+人工兜底。"""
+        return solve_text_captcha_if_present(
+            self.page,
+            self.config.captcha,
+            self.config.frame_selector,
+            force_manual=force_manual,
+        )
+
+    # ---------- AI 文本验证码（旧接口，保留兼容） ----------
     def _solve_by_ai(self) -> None:
         cfg = self.config.captcha
         if not cfg.image_selector or not cfg.input_selector:

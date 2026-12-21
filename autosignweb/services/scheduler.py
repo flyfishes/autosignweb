@@ -50,6 +50,13 @@ def start_scheduler() -> None:
 
 def shutdown_scheduler() -> None:
     global _scheduler
-    if _scheduler is not None:
-        _scheduler.shutdown(wait=False)
+    if _scheduler is None:
+        return
+    try:
+        # 没有定时任务时调度器未 start，直接 shutdown 会抛 SchedulerNotRunningError
+        if getattr(_scheduler, "running", False):
+            _scheduler.shutdown(wait=False)
+    except Exception as exc:  # noqa: BLE001 - 关停流程不应中断服务退出
+        log.debug("关闭定时调度器异常（忽略）：%s", exc)
+    finally:
         _scheduler = None

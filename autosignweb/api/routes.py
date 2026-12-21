@@ -41,10 +41,15 @@ def reload_tasks():
 
 
 @router.post("/api/tasks/{name}/run")
-async def run(name: str, background_tasks: BackgroundTasks, headless: bool = Query(default=True)):
+async def run(
+    name: str,
+    background_tasks: BackgroundTasks,
+    headless: bool | None = Query(default=None),
+):
     task = get_task(name)
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
+    # 未显式传 headless 时跟随 settings.yaml 的 browser.headless；定时任务仍固定无头
     loop = asyncio.get_event_loop()
     result = await loop.run_in_executor(_executor, run_task, task, headless)
     return {"ok": True, "result": result.model_dump(mode="json")}

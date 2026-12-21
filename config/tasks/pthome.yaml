@@ -1,0 +1,74 @@
+# ============================================================
+# PTHOME（pthome.net）每日签到
+#
+# 登录：https://www.pthome.net/login.php
+#   - 用户名 input[name=username]、密码 input[name=password]
+#   - 图片验证码 input[name=imagestring] / img[alt="CAPTCHA"]（每次登录必填）
+#   - input[name=scode] 为可选两步验证码，未配置 PTHOME_SCODE 时自动跳过
+#
+# 签到：首页「签到得魔力」链接 → attendance.php，打开即自动签到（无需按钮）
+#   - 成功：页面显示「签到成功」
+#   - 已签到：首页显示「签到已得20」（签到链接消失）
+#
+# 重要：站点有 Cloudflare Turnstile 挑战，Playwright 内置 chromium 会循环 401；
+#   必须用系统 Chrome + 有头模式（下方 browser_channel / browser_headless）。
+#
+# 环境变量（.env）：PTHOME_USER / PTHOME_PASS（可选 PTHOME_SCODE）
+# ============================================================
+name: "pthome_daily_sign"
+enabled: true
+url: "https://www.pthome.net/index.php"
+cookie_file: "pthome.json"
+browser_channel: "chrome"
+browser_headless: false
+
+login:
+  type: "auto"
+  url: "https://www.pthome.net/login.php"
+  frame_selector: ""
+  check_in_frame: false
+  # 登录页也有指向 logout.php 的「清除 cookie」链接，必须用文本「退出」精确区分
+  check_selector: 'a[href="logout.php"]:text-is("退出")'
+  check_text_contains: "欢迎回来"
+  wait_after_ms: 2000
+
+  fields:
+    - selector: 'input[name="username"]'
+      value_env: "PTHOME_USER"
+    - selector: 'input[name="password"]'
+      value_env: "PTHOME_PASS"
+    # 两步验证码：.env 未配置 PTHOME_SCODE 时值为空，自动跳过该字段
+    - selector: 'input[name="scode"]'
+      value_env: "PTHOME_SCODE"
+
+  submit:
+    selector: 'input[type="submit"][value="登录"]'
+    action: "click"
+
+  captcha:
+    enabled: true
+    strategy: "ai"
+    ai_max_attempts: 3
+    image_selector: 'img[alt="CAPTCHA"]'
+    input_selector: 'input[name="imagestring"]'
+    # 该模型需要用 JSON 指令才会稳定返回验证码文本
+    prompt: '请识别图片中的验证码字符。严格只输出 JSON：{"text": "验证码文本"}，不要输出其它内容。'
+    refresh_selector: ""
+    ai_click_fallback: "relay"
+
+checkin:
+  locator:
+    strategy: "selector"
+    type: "css"
+    value: 'a[href="attendance.php"]'
+    index: 0
+  action: "click"
+  success:
+    text_contains: "签到成功"
+  already_signed:
+    text_contains: "签到已得"
+  captcha: null
+
+schedule:
+  enabled: false
+  cron: "0 8 * * *"

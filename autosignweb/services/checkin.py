@@ -21,6 +21,7 @@ from .verification import (
     is_challenge_strategy,
     is_waf_text_page,
     solve_challenges,
+    solve_text_captcha_if_present,
     solve_waf_text,
 )
 
@@ -60,6 +61,10 @@ class CheckinExecutor:
         if self._match(self.config.already_signed):
             log.info("[%s] 今日已签到", self.task_name)
             return "already_signed", "今日已签到，无需重复操作"
+
+        # 签到页若出现字符串验证码（如 HDArea 签到验证码），先识别填入
+        if not self._solve_text_if_needed():
+            return "failed", "签到页字符串验证码未通过"
 
         locator = self._build_locator(self.config.locator)
         if not locator:
@@ -108,11 +113,22 @@ class CheckinExecutor:
 
         return "failed", "未能确认签到结果"
 
+    def _solve_text_if_needed(self) -> bool:
+        """字符串验证码（非点选/滑块类）在签到前后各处理一次；没有验证码时直接通过。"""
+        cfg = self.captcha
+        if cfg is None or is_challenge_strategy(cfg.strategy, cfg):
+            return True
+        return solve_text_captcha_if_present(
+            self.page, cfg, force_manual=(cfg.strategy == "relay")
+        )
+
     def _handle_challenge(self) -> bool:
         """如果签到动作触发了人机验证，按验证码配置（ai/manual/auto）处理；返回 False 表示验证未通过。"""
         cfg = self.captcha
-        if cfg is None or not is_challenge_strategy(cfg.strategy, cfg):
+        if cfg is None:
             return True
+        if not is_challenge_strategy(cfg.strategy, cfg):
+            return self._solve_text_if_needed()
         # 验证码可能异步弹出：在初始窗口内轮询检测
         deadline = time.time() + 4.0
         handler = detect_challenge(self.page, cfg)

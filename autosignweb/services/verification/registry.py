@@ -8,6 +8,7 @@ from playwright.sync_api import Page
 from ...core.models import CaptchaConfig
 from .base import BaseChallengeHandler
 from .cloudflare_click import CloudflareClickHandler
+from .em_slider import EMSliderHandler
 from .geetest_click import GeetestClickHandler
 from .hcaptcha import HCaptchaHandler, HCaptchaManualHandler
 from .manual_grid_relay import ManualGridHandler
@@ -20,6 +21,7 @@ HANDLERS: list[type[BaseChallengeHandler]] = [
     HCaptchaManualHandler,    # 52pojie 动态验证组件 hCaptcha（人工坐标中转，先于通用 manual_grid）
     GeetestClickHandler,
     TcSliderPuzzleHandler,
+    EMSliderHandler,          # 东方财富滑块（渲染图差分定位缺口 + 拟人拖动 + AI 兜底）
     ManualGridHandler,
 ]
 

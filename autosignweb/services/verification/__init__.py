@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from .base import BaseChallengeHandler
 from .cloudflare_click import CloudflareClickHandler
+from .em_slider import EMSliderHandler
 from .geetest_click import GeetestClickHandler
 from .hcaptcha import HCaptchaHandler, HCaptchaManualHandler
 from .manual_grid_relay import ManualGridHandler
@@ -24,11 +25,17 @@ from .orchestrator import ChallengeOrchestrator
 from .registry import HANDLERS, available_kinds, build_handlers
 from .strategy import detect_challenge, is_challenge_strategy, solve_challenges
 from .tc_slider import TcSliderPuzzleHandler
+from .text_captcha import (
+    find_text_captcha,
+    solve_text_captcha,
+    solve_text_captcha_if_present,
+)
 from .waf_text import is_waf_text_page, solve_waf_text
 
 __all__ = [
     "BaseChallengeHandler",
     "CloudflareClickHandler",
+    "EMSliderHandler",
     "HCaptchaHandler",
     "HCaptchaManualHandler",
     "GeetestClickHandler",
@@ -43,4 +50,7 @@ __all__ = [
     "solve_challenges",
     "is_waf_text_page",
     "solve_waf_text",
+    "find_text_captcha",
+    "solve_text_captcha",
+    "solve_text_captcha_if_present",
 ]

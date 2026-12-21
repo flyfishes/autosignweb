@@ -1,6 +1,8 @@
 # 全局配置
 browser:
-  headless: true            # 无头模式；人工验证码场景建议 false
+  # 长期默认：true=无头，false=有头（便于人工验证码调试）
+  # API 未显式传 headless 参数时以此为准；定时任务固定无头，不受此值影响
+  headless: false
   slow_mo: 0                # 每步操作延迟(ms)，调试可设 100
   viewport:
     width: 1366
@@ -22,6 +24,7 @@ timeouts:
   login_wait: 15
   login_check: 6            # 打开页面后轮询等待登录态渲染的最长时间（秒），避免过早误判未登录
   manual_relay: 300         # 人工中转最长等待时间
+  debug_close_browser: 5   # 任务执行完成后多少（秒）关闭浏览器，用于调试
 
 server:
   host: "0.0.0.0"
