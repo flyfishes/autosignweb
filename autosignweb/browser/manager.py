@@ -104,6 +104,7 @@ class BrowserManager:
         from ..services.cloudflare_turnstile import (
             click_turnstile,
             interstitial_title,
+            managed_challenge_present,
             turnstile_token_present,
             turnstile_visible,
         )
@@ -112,7 +113,7 @@ class BrowserManager:
         inline_deadline: float | None = None
         last_click = 0.0
         while time.time() < deadline:
-            interstitial = bool(interstitial_title(self.page))
+            interstitial = bool(interstitial_title(self.page)) or managed_challenge_present(self.page)
             try:
                 widget = turnstile_visible(self.page)
                 token = turnstile_token_present(self.page) if widget else False

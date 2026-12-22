@@ -11,7 +11,10 @@ from __future__ import annotations
 
 from playwright.sync_api import Frame, Page
 
+from ..core.logger import get_logger
 from .human_mouse import human_click
+
+log = get_logger()
 
 TURNSTILE_FRAME_HOST = "challenges.cloudflare.com"
 
@@ -95,6 +98,72 @@ def turnstile_token_present(page: Page) -> bool:
         return False
 
 
+_JS_MANAGED_PRESENT = """() => {
+  if (document.querySelector('.main-content div:has(input[id^="cf-chl-widget-"])')) return true;
+  if (document.querySelector('input[id^="cf-chl-widget-"]')) return true;
+  if (document.querySelector('#challenge-stage')) return true;
+  return false;
+}"""
+
+_JS_WIDGET_RECT = """() => {
+  const selectors = [
+    '.main-content div:has(input[id^="cf-chl-widget-"])',
+    'input[id^="cf-chl-widget-"]',
+    '#challenge-stage',
+    '#turnstile-wrapper',
+    '.main-content div'
+  ];
+  for (const sel of selectors) {
+    let el = null;
+    try { el = document.querySelector(sel); } catch (e) { continue; }
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight) {
+      return {x: r.x, y: r.y, width: r.width, height: r.height};
+    }
+  }
+  return null;
+}"""
+
+
+def managed_challenge_present(page: Page) -> bool:
+    """整页 Managed Challenge 是否已渲染出主 DOM 内的挑战控件。
+
+    Cloudflare 的挑战 iframe 常位于 closed shadow root 中，Playwright 的
+    page.frames / locator 无法穿透；但挑战控件容器（含 cf-chl-widget-* 输入）
+    仍可在主文档 DOM 中查询到，用于检测与按坐标点击。
+    """
+    try:
+        return bool(page.evaluate(_JS_MANAGED_PRESENT))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _click_managed_challenge_box(page: Page, *, humanize: bool) -> bool:
+    """在整页 Managed Challenge 页面上按坐标点击「Verify you are human」复选框。"""
+    try:
+        rect = page.evaluate(_JS_WIDGET_RECT)
+    except Exception:  # noqa: BLE001
+        rect = None
+    if not rect or not rect.get("width") or not rect.get("height"):
+        return False
+    width = float(rect["width"])
+    height = float(rect["height"])
+    # 标准挑战控件约 300x65：复选框位于左侧约 30px、垂直中心上方约 25px。
+    # 容器过大时（整页包装层）改用居中的标准控件位置估算。
+    if width > 700 or height > 400:
+        x = float(rect["x"]) + width / 2 - 120
+        y = float(rect["y"]) + height / 2 - 10
+    else:
+        x = float(rect["x"]) + min(30.0, max(10.0, width * 0.15))
+        y = float(rect["y"]) + min(25.0, max(10.0, height * 0.4))
+    human_click(page, x, y, humanize=humanize)
+    # 有时 logo/字体加载导致复选框下移，补充点击下方约 35px 位置
+    human_click(page, x, y + 35, humanize=humanize)
+    log.info("已按坐标点击 Cloudflare 整页挑战控件（%sx%s @ %.0f,%.0f）", int(width), int(height), x, y)
+    return True
+
+
 def _click_frame_checkbox(page: Page, frame: Frame, *, humanize: bool) -> bool:
     """点击 iframe 内可定位的 checkbox；失败返回 False 由坐标兜底。"""
     for sel in ('input[type="checkbox"]', "#checkbox", '[role="checkbox"]'):
@@ -118,6 +187,13 @@ def _click_frame_checkbox(page: Page, frame: Frame, *, humanize: bool) -> bool:
 
 def click_turnstile(page: Page, container_selector: str = "", *, humanize: bool = True) -> bool:
     """尝试点击 Cloudflare Turnstile 的「Verify you are human」复选框。"""
+    # 0) 整页 Managed Challenge：优先用主文档 DOM 控件坐标点击。
+    #    该场景下挑战 iframe 常位于 closed shadow root（page.frames/locator 不可见），
+    #    或 iframe 布局与内嵌组件不同，坐标点击最可靠。
+    if interstitial_title(page) or managed_challenge_present(page):
+        if _click_managed_challenge_box(page, humanize=humanize):
+            return True
+
     # 1) iframe 内 checkbox 精确定位
     for f in turnstile_frames(page):
         if _click_frame_checkbox(page, f, humanize=humanize):
@@ -158,4 +234,14 @@ def click_turnstile(page: Page, container_selector: str = "", *, humanize: bool 
             return True
         except Exception:  # noqa: BLE001
             continue
+
+    # 4) 整页 Managed Challenge：挑战 iframe 位于 closed shadow root，locator/frames
+    #    均不可见，退回到主文档 DOM 中的挑战控件坐标点击。
+    if _click_managed_challenge_box(page, humanize=humanize):
+        return True
+
+    log.warning(
+        "未找到可点击的 Cloudflare Turnstile 目标（frames=%s）",
+        [f.url for f in turnstile_frames(page)][:3],
+    )
     return False

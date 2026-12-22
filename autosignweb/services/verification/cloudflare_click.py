@@ -27,6 +27,7 @@ from ...core.logger import get_logger
 from ..cloudflare_turnstile import (
     click_turnstile,
     interstitial_title,
+    managed_challenge_present,
     turnstile_token_present,
     turnstile_visible,
 )
@@ -63,7 +64,7 @@ class CloudflareClickHandler(BaseChallengeHandler):
         return turnstile_visible(self.page, self._container_selector())
 
     def _interstitial(self) -> bool:
-        return bool(interstitial_title(self.page))
+        return bool(interstitial_title(self.page)) or managed_challenge_present(self.page)
 
     def _token_present(self) -> bool:
         return turnstile_token_present(self.page)
