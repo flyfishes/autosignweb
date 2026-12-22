@@ -58,15 +58,24 @@ class LoginAction(BaseModel):
 
 
 class CloudflareClickConfig(BaseModel):
-    """Cloudflare Turnstile 点击验证（吾爱破解登录页的「点击验证」组件）。
+    """Cloudflare Turnstile 点击验证（通用组件 + 吾爱破解定制组件）。
 
-    点击 .gkdbtn 触发 Turnstile；成功标志为站点显示 check_right.gif 图标，
-    或隐藏字段 cf-turnstile-response 拿到 token。
+    默认按通用 Turnstile 处理：检测 `.cf-turnstile` / challenges.cloudflare.com iframe
+    或整页挑战，点击 iframe 内 checkbox；未配置站点成功标志时以隐藏 token 写入或
+    挑战组件消失作为通过条件。
+    吾爱破解等定制组件需在任务配置中显式指定 `.recaptcha-container` / `button.gkdbtn`
+    以及 `check_right.gif` 成功标志（见 config/tasks/52pojie.yaml）。
     """
 
-    container_selector: str = ".recaptcha-container"  # 组件容器（检测用）
-    click_selector: str = "button.gkdbtn"              # 点击验证按钮（组件左侧 checkbox 区域）
-    success_selector: str = "span[id^=checkseccodeverify] img[src*=check_right.gif]"
+    # 组件容器（检测用；默认匹配通用 Turnstile 与 52pojie 定制容器）
+    container_selector: str = (
+        '.recaptcha-container, .cf-turnstile, #cf-turnstile, '
+        'iframe[src*="challenges.cloudflare.com"]'
+    )
+    # 首次点击的按钮（定制站点用，如 52pojie 的 .gkdbtn）；空=直接点 Turnstile 复选框
+    click_selector: str = ""
+    # 站点专属成功标志；空=以 token 或挑战消失判定通过
+    success_selector: str = ""
     max_attempts: int = 3          # 点击重试次数
     timeout: int = 20              # 每次点击后等待成功的秒数
 

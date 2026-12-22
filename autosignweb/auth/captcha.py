@@ -38,13 +38,19 @@ class CaptchaLogin(BaseLogin):
         # 仅当通过 login.type=password/auto 进入时才会执行 password_pre_actions（旧 captcha 配置为空）
         self._run_method_pre_actions(self.config.password_pre_actions)
 
-        # 先填账号密码
-        self._fill_fields()
+        challenge_strategy = is_challenge_strategy(strategy, cfg)
+        # before_submit=True 的挑战（如登录页 CF Turnstile）应先过验证再填表：
+        # 整页挑战页上表单尚不存在，提前填表只会触发 locator 超时；验证通过后由
+        # _run_strategy_flow 统一重新填表。
+        defer_fill = challenge_strategy and cfg.before_submit and strategy != "ai_click"
+        if not defer_fill:
+            # 先填账号密码
+            self._fill_fields()
 
         if strategy == "ai_click":
             # 旧版 ai_click 流程（失败按 ai_click_fallback 兜底 relay）
             return self._run_ai_click_flow()
-        if is_challenge_strategy(strategy, cfg):
+        if challenge_strategy:
             # ai（挑战识别）/ manual（人工坐标）/ auto（有 key 先 AI，无 key 或 3 次失败转人工）/ manual_grid
             return self._run_strategy_flow()
 
@@ -139,6 +145,14 @@ class CaptchaLogin(BaseLogin):
             if not _solve(initial_wait_ms=6000):
                 log.warning("提交前人机验证未通过（验证方式=%s），终止登录", cfg.strategy)
                 return False
+            # 挑战通过后页面可能刚渲染出登录表单（或已刷新），重新填写账号密码
+            self._fill_fields()
+
+        # 字符串验证码与挑战可同时存在（如 pthome：Turnstile + imagestring）：
+        # challenge 流程不会走 do_login 的文本验证码分支，这里补上识别填写。
+        if self._text_captcha_applicable():
+            if not self._solve_text_captcha():
+                log.warning("字符串验证码未通过，继续尝试提交登录")
 
         # 2) 提交账密
         self._submit()
@@ -176,6 +190,11 @@ class CaptchaLogin(BaseLogin):
             self.page.wait_for_timeout(500)
 
         if ok:
+            # 挑战通过后若页面已刷新（如整页 CF 挑战放行回登录页），表单可能为空，
+            # 重新填表并处理字符串验证码后再提交一次。
+            self._fill_fields()
+            if self._text_captcha_applicable():
+                self._solve_text_captcha()
             self._submit()
             self._wait_after()
             if self.is_logged_in():
@@ -199,6 +218,11 @@ class CaptchaLogin(BaseLogin):
         return self._build_orchestrator().run()
 
     # ---------- 文本验证码（字符串图片） ----------
+    def _text_captcha_applicable(self) -> bool:
+        """challenge 流程中是否还需要处理字符串验证码（如 pthome 的 imagestring）。"""
+        cfg = self.config.captcha
+        return bool(cfg.input_selector) or cfg.strategy == "ai"
+
     def _solve_text_captcha(self, *, force_manual: bool = False) -> bool:
         """登录页/提交后出现的字符串验证码：没有则直接通过，有则 AI 识别+人工兜底。"""
         return solve_text_captcha_if_present(

@@ -116,7 +116,14 @@ class CheckinExecutor:
     def _solve_text_if_needed(self) -> bool:
         """字符串验证码（非点选/滑块类）在签到前后各处理一次；没有验证码时直接通过。"""
         cfg = self.captcha
-        if cfg is None or is_challenge_strategy(cfg.strategy, cfg):
+        if cfg is None:
+            return True
+        # 原逻辑：挑战策略一律跳过字符串验证码；但 hdarea/pthome 这类站点
+        # 在登录配置里同时启用了 challenge_types（CF）与字符串验证码（ai 策略），
+        # 签到页复用 login.captcha 时仍应识别字符串验证码。
+        if is_challenge_strategy(cfg.strategy, cfg) and not (
+            cfg.input_selector or cfg.strategy == "ai"
+        ):
             return True
         return solve_text_captcha_if_present(
             self.page, cfg, force_manual=(cfg.strategy == "relay")
@@ -129,6 +136,10 @@ class CheckinExecutor:
             return True
         if not is_challenge_strategy(cfg.strategy, cfg):
             return self._solve_text_if_needed()
+        # 挑战策略但额外配置了字符串验证码（如 hdarea/pthome 的 ai 文本验证码）：
+        # 签到动作后若出现字符串验证码，先识别填写，再继续检测人机挑战。
+        if cfg.input_selector or cfg.strategy == "ai":
+            self._solve_text_if_needed()
         # 验证码可能异步弹出：在初始窗口内轮询检测
         deadline = time.time() + 4.0
         handler = detect_challenge(self.page, cfg)

@@ -285,7 +285,11 @@ login:
 
 - 自动检测当前页面出现的验证类型并依次处理；**支持验证串联**（如极验点选通过后又弹腾讯滑块拼图，同一次登录里自动接着处理）
 - 内置处理器：
-  - `cloudflare_click` Cloudflare 点击验证（`basic`，AI/人工阶段都参与）：点 `gkdbtn`，等待成功图标/token；若站点因 Turnstile 600010 自动降级为 hCaptcha → 让位移交；若仍停在 Turnstile 会点其 iframe 内「Verify you are human」复选框
+  - `cloudflare_click` Cloudflare 点击验证（`basic`，AI/人工阶段都参与，无 `AI_API_KEY` 也会执行）：
+    - 通用 Turnstile（hdarea / pthome 等）：检测 `.cf-turnstile` / `challenges.cloudflare.com` iframe / 整页挑战标题，点击 iframe 内 checkbox 或「Verify you are human」区域；未配置站点专属成功标志时以隐藏 `cf-turnstile-response` token 或挑战组件消失判定通过
+    - 52pojie 定制组件：配置 `click_selector: button.gkdbtn` + `success_selector`；若站点因 Turnstile 600010 自动降级为 hCaptcha → 让位移交
+    - 打开页面时 `BrowserManager` 也会主动点击 Turnstile；整页挑战超时仍未通过会直接报错（不再继续执行导致 locator 超时）
+    - 配置 `captcha.strategy: ai` 且同时有字符串验证码（`input_selector`）时，可加 `challenge_types: ["cloudflare_click"]` + `before_submit: true` 并用 `cloudflare.success_selector: ""`；字符串验证码仍会被识别填写
   - `hcaptcha` hCaptcha 验证（`ai`）：复选框 → 挑战截图（如「Click the FOUR matching shapes」「Drag the letter…」）→ AI 识别坐标 → 点击/拖动 → Verify → 等 token/成功图标
   - `hcaptcha_manual` hCaptcha 人工坐标（`manual`，排在 manual_grid 之前）：同样驱动整条链，挑战区域截图 + 棋盘格 → 中转页人工回填坐标（点击题 `x,y;…`，拖动题 `x1,y1 -> x2,y2`）→ 程序点击/拖动 → 未通过自动重截重发
   - `geetest_click` 极验点选：AI 读顶部提示图标顺序 → 拟人顺序点击；点错触发滑图会自动换图重识别

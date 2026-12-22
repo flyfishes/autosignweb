@@ -20,6 +20,10 @@ name: "hdarea_daily_sign"
 enabled: true
 url: "https://hdarea.club/index.php"
 cookie_file: "hdarea.json"
+# 与 PTHOME 相同：站点 Cloudflare Turnstile 挑战在 Playwright 内置 Chromium 下易循环
+# 401/无法通过，需系统 Chrome + 有头模式；定时任务也由 browser_headless 强制有头。
+browser_channel: "chrome"
+browser_headless: false
 
 login:
   type: "auto"
@@ -43,8 +47,20 @@ login:
 
   captcha:
     enabled: true
-    strategy: "ai"                 # 字符串验证码：AI 识别，失败转人工中转
+    strategy: "ai"                 # 字符串验证码 AI 识别（失败转人工中转）；同时处理 Turnstile 挑战
     ai_max_attempts: 3
+    # 登录页既有 Cloudflare Turnstile（提交前必须通过），也可能有字符串图片验证码：
+    # 先处理挑战 → 重新填账号密码 → 识别字符串验证码 → 提交
+    before_submit: true
+    challenge_types: ["cloudflare_click"]
+    challenge_max_steps: 3
+    cloudflare:
+      # 通用 Turnstile（含整页 Managed Challenge）；52pojie 定制值见 52pojie.yaml
+      container_selector: 'iframe[src*="challenges.cloudflare.com"], .cf-turnstile, #cf-turnstile'
+      click_selector: ""
+      success_selector: ""         # 空=以隐藏 token 或挑战组件消失判定通过
+      max_attempts: 2
+      timeout: 12
     prompt: "请识别图片中的字符串验证码，只输出字母和数字，不要输出其它文字或解释。"
     image_selector: ""             # 留空=自动探测常见验证码图片
     input_selector: ""             # 留空=自动探测常见验证码输入框

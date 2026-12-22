@@ -49,6 +49,18 @@ login:
     enabled: true
     strategy: "ai"
     ai_max_attempts: 3
+    # 登录页同时存在 Cloudflare Turnstile 与 imagestring 字符串验证码：
+    # 先处理挑战 → 重新填账号密码 → 识别字符串验证码 → 提交
+    before_submit: true
+    challenge_types: ["cloudflare_click"]
+    challenge_max_steps: 3
+    cloudflare:
+      # 通用 Turnstile（含整页 Managed Challenge）；52pojie 定制值见 52pojie.yaml
+      container_selector: 'iframe[src*="challenges.cloudflare.com"], .cf-turnstile, #cf-turnstile'
+      click_selector: ""
+      success_selector: ""         # 空=以隐藏 token 或挑战组件消失判定通过
+      max_attempts: 2
+      timeout: 12
     image_selector: 'img[alt="CAPTCHA"]'
     input_selector: 'input[name="imagestring"]'
     # 该模型需要用 JSON 指令才会稳定返回验证码文本

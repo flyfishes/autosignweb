@@ -1,7 +1,8 @@
 """验证码验证方式调度：ai / manual / auto（兼容旧策略）。
 
 strategy 取值：
-  - ai      仅 AI 验证：需配置 AI_API_KEY；最多尝试 ai_max_attempts 次（默认 3），失败返回 False
+  - ai      AI 验证：需配置 AI_API_KEY；最多尝试 ai_max_attempts 次（默认 3），失败返回 False。
+            未配置 AI_API_KEY 时仍会执行不依赖 AI 的基础点击类处理器（如 Cloudflare Turnstile）
   - manual  仅人工验证：棋盘格截图 → 人工回填坐标 → 程序点击/拖动（manual_grid）
   - auto    自动：检测 AI_API_KEY
               有 key  → 先走 AI（最多 ai_max_attempts 次，默认 3）
@@ -25,9 +26,10 @@ from .registry import HANDLERS, build_handlers
 log = get_logger()
 
 BASIC_CATEGORY = "basic"       # 不依赖 AI 的基础点击验证（Cloudflare Turnstile）
-# AI 阶段：AI 处理器 + 基础点击验证；人工阶段：仅人工坐标处理器（避免 CF 点击器反复抢先检测）
+# AI 阶段：AI 处理器 + 基础点击验证；人工阶段：人工坐标处理器 + 基础点击验证
+# （Turnstile 必须在人工坐标兜底前先处理，否则 AI 不可用时 CF 挑战无人认领）
 AI_CATEGORY = {"ai", BASIC_CATEGORY}
-MANUAL_CATEGORY = {"manual"}
+MANUAL_CATEGORY = {"manual", BASIC_CATEGORY}
 
 
 def is_challenge_strategy(strategy: str, config: CaptchaConfig | None = None) -> bool:
@@ -57,6 +59,15 @@ def _ai_kinds(config: CaptchaConfig) -> list[str] | None:
         )
         return None
     return selected
+
+
+def _basic_kinds(config: CaptchaConfig) -> list[str]:
+    """未配置 AI key 时仍可执行的基础点击类处理器（如 Cloudflare Turnstile）。"""
+    available = [h.kind for h in HANDLERS if getattr(h, "category", "ai") == BASIC_CATEGORY]
+    kinds = _ai_kinds(config)
+    if kinds is None:
+        return available
+    return [k for k in kinds if k in available]
 
 
 def detect_challenge(
@@ -98,11 +109,29 @@ def _run_ai_phase(
     initial_wait_ms: int,
 ) -> bool:
     """AI 阶段：最多 ai_max_attempts 次；全部失败返回 False。"""
-    if not ai_available():
-        log.warning("AI 验证不可用：未配置 AI_API_KEY")
-        return False
     attempts = max(1, int(config.ai_max_attempts or 3))
     kinds = _ai_kinds(config)
+    if not ai_available():
+        # 没有 AI key 时仍应执行不依赖 AI 的基础点击验证（Cloudflare Turnstile 等），
+        # 不能把整个 AI 阶段直接跳过，否则 CF 挑战永远无人处理。
+        basic = _basic_kinds(config)
+        if not basic:
+            log.warning("AI 验证不可用：未配置 AI_API_KEY，且没有基础点击类验证处理器")
+            return False
+        log.info("未配置 AI_API_KEY：仅执行基础点击验证（%s）", basic)
+        orch = ChallengeOrchestrator(
+            page, config, frame_selector, is_logged_in,
+            categories={BASIC_CATEGORY}, kinds=basic,
+        )
+        if not orch.handlers:
+            return False
+        ok = orch.run(
+            initial_wait_ms=initial_wait_ms,
+            max_steps=config.challenge_max_steps or 5,
+        )
+        if ok:
+            log.info("基础点击验证通过")
+        return ok
     for attempt in range(1, attempts + 1):
         orch = ChallengeOrchestrator(
             page, config, frame_selector, is_logged_in,
@@ -130,7 +159,7 @@ def _run_manual_phase(
     is_logged_in: Callable[[], bool] | None,
     initial_wait_ms: int,
 ) -> bool:
-    """人工阶段：使用人工类处理器（manual_grid 棋盘格坐标中转）。"""
+    """人工阶段：使用人工类处理器（人工坐标中转；基础点击类如 Turnstile 优先处理）。"""
     orch = ChallengeOrchestrator(
         page, config, frame_selector, is_logged_in,
         categories=MANUAL_CATEGORY,

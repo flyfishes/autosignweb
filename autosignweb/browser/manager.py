@@ -82,25 +82,65 @@ class BrowserManager:
         timeout = get_settings().timeouts.get("page_load", 30) * 1000
         log.info("打开页面：%s", url)
         self.page.goto(url, wait_until=wait_until, timeout=timeout)
-        self._wait_cloudflare()
-
-    def _wait_cloudflare(self, timeout: int = 60) -> bool:
-        """等待 Cloudflare  interstitial 挑战自动完成，避免后续操作落在挑战页上。"""
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        if not self._wait_cloudflare():
             try:
                 title = self.page.title()
+                current_url = self.page.url
             except Exception:  # noqa: BLE001
-                title = ""
-            # Cloudflare 中间页标题会先变成 "Loading https://..."，此时 DOM 尚未就绪，
-            # 必须继续等待，否则验证码/登录表单还没渲染就开始填表。
-            if (
-                "Just a moment" not in title
-                and "Attention Required" not in title
-                and not title.startswith("Loading ")
-            ):
+                title, current_url = "", url
+            # 挑战未通过时快速失败，避免后续登录/签到 locator 在挑战页上逐个超时
+            raise RuntimeError(
+                f"Cloudflare 挑战未通过：页面仍被拦截（title={title!r}, url={current_url}）"
+            )
+
+    def _wait_cloudflare(self, timeout: int = 60) -> bool:
+        """等待/主动处理 Cloudflare Turnstile 挑战，避免后续操作落在挑战页上。
+
+        - 整页挑战（标题 Just a moment... 或 challenges.cloudflare.com iframe）：
+          周期性点击 Turnstile 复选框，最长等待 timeout 秒，仍是挑战页则返回 False；
+        - 登录页内嵌 Turnstile：最多尝试约 10 秒点击，随后交给登录验证码编排器，
+          页面主体可用时提前返回 True（不长时间阻塞）。
+        """
+        from ..services.cloudflare_turnstile import (
+            click_turnstile,
+            interstitial_title,
+            turnstile_token_present,
+            turnstile_visible,
+        )
+
+        deadline = time.time() + timeout
+        inline_deadline: float | None = None
+        last_click = 0.0
+        while time.time() < deadline:
+            interstitial = bool(interstitial_title(self.page))
+            try:
+                widget = turnstile_visible(self.page)
+                token = turnstile_token_present(self.page) if widget else False
+            except Exception:  # noqa: BLE001
+                widget, token = False, False
+
+            # 页面正常（无整页挑战、无可见 Turnstile）或内嵌组件已验证通过
+            if not interstitial and (not widget or token):
                 self.page.wait_for_timeout(500)
                 return True
+
+            # 需要交互：周期性点击 Turnstile 复选框（整页挑战或内嵌组件）
+            if not token and time.time() - last_click >= 2.5:
+                click_turnstile(self.page, humanize=True)
+                last_click = time.time()
+
+            if not interstitial:
+                # 内嵌组件不阻塞页面：做短暂尝试后交给登录流程的验证码编排处理
+                if inline_deadline is None:
+                    inline_deadline = time.time() + min(10, timeout)
+                if time.time() >= inline_deadline:
+                    log.info("内嵌 Cloudflare Turnstile 暂未完成，交由登录验证码流程处理")
+                    return True
+                self.page.wait_for_timeout(800)
+                continue
+
+            # Cloudflare 中间页标题会先变成 "Loading https://..."，此时 DOM 尚未就绪，
+            # 必须继续等待，否则验证码/登录表单还没渲染就开始填表。
             self.page.wait_for_timeout(1000)
         log.warning("Cloudflare 挑战等待 %ds 后仍未完成", timeout)
         return False
