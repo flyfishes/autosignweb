@@ -23,12 +23,16 @@ def _check_token(token: str) -> None:
         raise HTTPException(status_code=403, detail="token 无效")
 
 
-def _render_task_page(request: Request, seed: str, token: str):
+def _render_task_page(request: Request, task_id: str, token: str):
     _check_token(token)
-    item = get_hub().get(seed)
+    item = get_hub().get(task_id)
     if not item:
         raise HTTPException(status_code=404, detail="任务不存在")
-    context = {"request": request, "task": item, "token": token}
+    # 每次访问页面都生成新的唯一 seed，旧 seed 立即失效
+    page_seed = get_hub().new_seed(task_id)
+    if not page_seed:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    context = {"request": request, "task": item, "token": token, "seed": page_seed}
     try:
         # 新版 Starlette: TemplateResponse(request, name, context)
         resp = templates.TemplateResponse(request, "relay.html", context)
@@ -72,17 +76,16 @@ async def api_submit(request: Request, token: str = Query(default="")):
     if not seed:
         raise HTTPException(status_code=400, detail="缺少 seed")
     hub = get_hub()
-    item = hub.get(seed)
-    if not item:
-        raise HTTPException(status_code=404, detail="任务不存在")
-    # 同一 seed 只接受第一次提交；重复提交返回 duplicate=true 且不覆盖原答案
-    accepted = hub.submit_answer(seed, str(answer))
-    return {"ok": True, "seed": seed, "duplicate": not accepted}
+    # 校验当前 seed；提交成功后后台自动更新 seed，旧 seed 立即失效
+    result = hub.submit_answer(seed, str(answer))
+    if result != "ok":
+        raise HTTPException(status_code=409, detail="页面已过期，请刷新页面后重试")
+    return {"ok": True, "seed": seed}
 
 
 @router.post("/api/create")
 async def api_create(request: Request, token: str = Query(default="")):
-    """创建中转任务（供任务程序或外部集成调用），返回任务ID与公网访问路径。"""
+    """创建中转任务（供任务程序调用），返回任务ID与公网访问路径。"""
     _check_token(token)
     body = await request.json()
     item = get_hub().create_task(
@@ -106,6 +109,6 @@ async def api_create(request: Request, token: str = Query(default="")):
         pass
     return {
         "ok": True,
-        "seed": item.seed,
+        "task_id": item.id,
         "page_path": f"/relay/task/{item.id}?token={token}",
     }

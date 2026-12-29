@@ -1,24 +1,21 @@
-"""公网中转站核心：人工验证协同（支持跨进程共享状态）。
+"""公网中转站核心：人工验证协同（纯内存状态，不使用数据库）。
 
-简化流程：
-  1) 登录程序 create_task() 提交验证页/说明 -> 得到唯一 seed 与公网链接
-  2) 登录程序 wait_for_answer(seed) 阻塞等待人工反馈
-  3) 人工访问中转站页面，查看说明并提交「seed + 结果」
-  4) Web 路由按 seed 原子写入答案；同一 seed 重复提交会被忽略，不覆盖首次结果
+流程：
+  1) 登录程序 create_task() 注册任务说明，得到任务 id 与公网链接
+  2) 人工每次访问中转页 -> 后端自动生成新的唯一 seed（旧 seed 立即失效）
+  3) 登录程序 wait_for_answer(task_id) 阻塞等待答案事件
+  4) 页面提交「seed + 结果」-> 后端校验当前 seed，成功后写入答案、
+     唤醒等待方，并自动更新为新 seed（同一页面无法重复提交）
 
-状态持久化在 SQLite（data/relay.db）：登录程序与 Web 服务可能是不同进程，
-因此答案统一落库，等待方同时监听内存事件与 DB 轮询。seed 只用于关联
-「任务说明」与「唯一一次提交的答案」（relay_answers 表主键），不依赖任务状态字段，
-旧版本残留的 answered_at 不会影响新任务提交。
+注意：任务、seed 与答案事件都只保存在 Web 服务进程内存中，
+登录任务执行与 Web 路由必须运行在同一进程；服务重启后中转任务全部丢失。
 """
 from __future__ import annotations
 
-import sqlite3
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from ..core.config import PROJECT_ROOT, env, get_settings
@@ -34,84 +31,23 @@ class RelayItem:
     image_url: str = ""
     page_url: str = ""
     created_at: float = field(default_factory=time.time)
-    answered_at: float = 0
+    seed: str = ""
     answer: str = ""
     event: threading.Event = field(default_factory=threading.Event)
 
-    @property
-    def seed(self) -> str:
-        """本次人工验证的唯一 seed（与任务 id 一致）。"""
-        return self.id
-
 
 class RelayHub:
-    """中转中心（单例）：内存事件 + SQLite 持久化，支持多进程协作。"""
+    """中转中心（单例，纯内存）：任务说明、当前 seed 与答案事件。
+
+    不使用数据库；登录执行与 Web 路由必须在同一进程内共享本单例。
+    """
 
     def __init__(self) -> None:
         self._items: dict[str, RelayItem] = {}
+        self._seed_index: dict[str, str] = {}
         self._lock = threading.Lock()
-        data_dir = PROJECT_ROOT / get_settings().paths.get("data_dir", "data")
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self._db_path = data_dir / "relay.db"
-        self._init_db()
 
-    # ---------- 存储 ----------
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    def _init_db(self) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS relay_tasks (
-                    id TEXT PRIMARY KEY,
-                    title TEXT,
-                    instruction TEXT,
-                    image_url TEXT,
-                    page_url TEXT,
-                    created_at REAL,
-                    answered_at REAL DEFAULT 0,
-                    answer TEXT DEFAULT ''
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS relay_answers (
-                    seed TEXT PRIMARY KEY,
-                    answer TEXT NOT NULL DEFAULT '',
-                    submitted_at REAL NOT NULL
-                )
-                """
-            )
-
-    def _fetch_row(self, task_id: str) -> sqlite3.Row | None:
-        with self._connect() as conn:
-            return conn.execute(
-                "SELECT * FROM relay_tasks WHERE id = ?", (task_id,)
-            ).fetchone()
-
-    def _fetch_answer_row(self, seed: str) -> sqlite3.Row | None:
-        with self._connect() as conn:
-            return conn.execute(
-                "SELECT * FROM relay_answers WHERE seed = ?", (seed,)
-            ).fetchone()
-
-    @staticmethod
-    def _row_to_item(row: sqlite3.Row) -> RelayItem:
-        item = RelayItem(
-            id=row["id"],
-            title=row["title"] or "",
-            instruction=row["instruction"] or "",
-            image_url=row["image_url"] or "",
-            page_url=row["page_url"] or "",
-            created_at=row["created_at"] or 0,
-        )
-        return item
-
-    # ---------- 供登录程序调用 ----------
+    # ---------- 内存任务 ----------
     def create_task(
         self, title: str, instruction: str, image_url: str = "", page_url: str = ""
     ) -> RelayItem:
@@ -124,94 +60,64 @@ class RelayHub:
         )
         with self._lock:
             self._items[item.id] = item
-        try:
-            with self._connect() as conn:
-                conn.execute(
-                    "INSERT INTO relay_tasks (id, title, instruction, image_url, page_url, created_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (item.id, item.title, item.instruction, item.image_url, item.page_url, item.created_at),
-                )
-        except Exception as exc:  # noqa: BLE001
-            log.error("中转任务 %s 写入数据库失败：%s", item.id, exc)
         log.info("创建中转任务 %s：%s", item.id, title)
         return item
 
-    def wait_for_answer(self, seed: str, timeout: float) -> str:
-        item = self.get(seed)
+    def get(self, task_id: str) -> RelayItem | None:
+        with self._lock:
+            return self._items.get(task_id)
+
+    def new_seed(self, task_id: str) -> str | None:
+        """页面每次访问时生成新 seed，旧 seed 立即失效。"""
+        with self._lock:
+            item = self._items.get(task_id)
+            if item is None:
+                return None
+            if item.seed:
+                self._seed_index.pop(item.seed, None)
+            seed = uuid.uuid4().hex
+            while seed in self._seed_index:
+                seed = uuid.uuid4().hex
+            item.seed = seed
+            self._seed_index[seed] = task_id
+            return seed
+
+    def _rotate_seed_locked(self, item: RelayItem) -> None:
+        self._seed_index.pop(item.seed, None)
+        seed = uuid.uuid4().hex
+        while seed in self._seed_index:
+            seed = uuid.uuid4().hex
+        item.seed = seed
+        self._seed_index[seed] = item.id
+
+    # ---------- 供登录程序调用 ----------
+    def wait_for_answer(self, task_id: str, timeout: float) -> str:
+        item = self.get(task_id)
         if item is None:
             return ""
         if item.event.is_set():
             return item.answer
-
-        deadline = time.time() + max(0.0, float(timeout))
-        while True:
-            if item.event.is_set():
-                return item.answer
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                break
-            # 同进程：事件即时唤醒；跨进程：轮询 DB 拿 Web 服务写入的反馈
-            if item.event.wait(timeout=min(0.5, remaining)):
-                return item.answer
-            ans = self._fetch_answer_row(seed)
-            if ans is not None:
-                item.answer = ans["answer"] or ""
-                item.answered_at = ans["submitted_at"] or 0
-                item.event.set()
-                return item.answer
-        log.warning("中转任务 %s 等待超时（%ss）", seed, int(timeout))
+        if item.event.wait(timeout=max(0.0, float(timeout))):
+            return item.answer
+        log.warning("中转任务 %s 等待超时（%ss）", task_id, int(timeout))
         return ""
 
     # ---------- 供 Web 路由调用 ----------
-    def submit_answer(self, seed: str, answer: str) -> bool:
-        """按 seed 提交人工结果：relay_answers 主键保证同一 seed 只接受第一次提交。"""
-        task_row = self._fetch_row(seed)
-        if task_row is None:
-            return False
-        now = time.time()
-        try:
-            with self._connect() as conn:
-                conn.execute(
-                    "INSERT INTO relay_answers (seed, answer, submitted_at) VALUES (?, ?, ?)",
-                    (seed, answer, now),
-                )
-        except sqlite3.IntegrityError:
-            return False  # 该 seed 已提交过
-        except Exception as exc:  # noqa: BLE001
-            log.error("中转任务 %s 写入答案失败：%s", seed, exc)
-            return False
-        with self._lock:
-            item = self._items.get(seed)
-            if item is None:
-                item = self._row_to_item(task_row)
-                self._items[seed] = item
-            item.answer = answer
-            item.answered_at = now
-            item.event.set()
-        log.info("中转任务 %s 收到人工反馈", seed)
-        return True
+    def submit_answer(self, seed: str, answer: str) -> str:
+        """校验当前 seed 并提交结果；返回 ok / expired。
 
-    def get(self, seed: str) -> RelayItem | None:
-        row = self._fetch_row(seed)
-        ans = self._fetch_answer_row(seed)
+        提交成功后自动生成新 seed，旧 seed 立即失效（防止重复提交）。
+        """
         with self._lock:
-            item = self._items.get(seed)
-            if row is None:
-                return item
-            if item is None:
-                item = self._row_to_item(row)
-                self._items[seed] = item
-            else:
-                # 以 DB 为准同步任务说明
-                item.title = row["title"] or ""
-                item.instruction = row["instruction"] or ""
-                item.image_url = row["image_url"] or ""
-                item.page_url = row["page_url"] or ""
-            if ans is not None:
-                item.answer = ans["answer"] or ""
-                item.answered_at = ans["submitted_at"] or 0
-                item.event.set()
-            return item
+            task_id = self._seed_index.get(seed)
+            item = self._items.get(task_id) if task_id else None
+            if item is None or item.seed != seed:
+                return "expired"
+            item.answer = answer
+            item.event.set()
+            self._rotate_seed_locked(item)
+        log.info("中转任务 %s 收到人工反馈", item.id)
+        return "ok"
 
 
 _HUB: RelayHub | None = None

@@ -27,7 +27,7 @@
 <div class="wrap">
   <div class="card">
     <h1>🔐 {{ task.title or '签到验证中转站' }}</h1>
-    <div class="sub">Seed：{{ task.id }}</div>
+    <div class="sub">Seed：{{ seed }}</div>
     <div class="instruction">{{ task.instruction }}</div>
     {% if task.image_url %}
     <img id="shot" class="shot"
@@ -49,7 +49,7 @@
 </div>
 
 <script>
-const SEED = {{ task.id | tojson }};
+const SEED = {{ seed | tojson }};
 const TOKEN = {{ token | tojson }};
 let submitting = false;
 
