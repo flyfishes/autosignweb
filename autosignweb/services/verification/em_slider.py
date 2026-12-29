@@ -131,14 +131,17 @@ class EMSliderHandler(BaseChallengeHandler):
         return False
 
     # ---------- 求解 ----------
-    def solve(self) -> bool:
+    def solve(self, *, max_rounds: int | None = None) -> bool:
         cv2, np = self._cv()
         if cv2 is None:
             log.error("东方财富滑块需要 opencv-python / numpy，请先安装：pip install opencv-python-headless numpy")
             return False
 
         cfg = self.config
-        max_retries = max(1, min(8, getattr(cfg, "ai_click_max_retries", 2) + 4))
+        if max_rounds is None:
+            max_retries = max(1, min(8, getattr(cfg, "ai_click_max_retries", 2) + 4))
+        else:
+            max_retries = max(1, min(20, int(max_rounds)))
         shot_dir = PROJECT_ROOT / "data"
         shot_dir.mkdir(parents=True, exist_ok=True)
 
