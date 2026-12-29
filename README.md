@@ -305,7 +305,11 @@ captcha:
   challenge_types: ["geetest_click", "tc_slider"]  # AI 阶段启用顺序；留空=全部 AI 处理器
   challenge_max_steps: 5        # 单次流程最多串联处理几个验证
   slider_prompt: ""             # 滑块缺口识别提示词，留空用内置默认
+  slider_rate_limit_wait_seconds: 180     # 滑块返回“当前操作频繁”时首次等待秒数（默认 3 分钟）
+  slider_rate_limit_wait_multiplier: 2.0  # 连续出现相同限流提示时等待时间倍率（3→6→12 分钟…）
 ```
+
+- 滑块验证（`tc_slider` / `em_slider`）返回文本包含“当前操作频繁 / 操作过于频繁”等限流提示时，不会立即失败，而是等待 `slider_rate_limit_wait_seconds` 秒后重试；连续再次提示相同结果时等待时间按 `slider_rate_limit_wait_multiplier` 递增，直到该滑块处理器自身的重试次数用完。
 
 - **扩展新验证方式**：在 `autosignweb/services/verification/` 新建处理器（继承 `BaseChallengeHandler`，实现 `detect()` / `solve()`），到 `registry.py` 的 `HANDLERS` 注册，再把 `kind` 加进 `challenge_types` 即可，全流程自动生效。
 

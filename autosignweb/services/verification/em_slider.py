@@ -38,6 +38,11 @@ from ...core.logger import get_logger
 from ..ai_client import AIClient
 from ..human_mouse import human_drag
 from .base import BaseChallengeHandler
+from .rate_limit import (
+    RATE_LIMIT_KEYWORDS,
+    is_rate_limit_message,
+    rate_limit_wait_seconds,
+)
 
 log = get_logger()
 
@@ -140,6 +145,7 @@ class EMSliderHandler(BaseChallengeHandler):
         # 关闭可能遮挡验证码的登录/广告弹窗（如独立测试页的全屏遮罩 + loginframe）。
         # 真实 iframe 场景中通常无此弹窗，调用会静默跳过。
         self._close_overlay()
+        rate_limit_streak = 0
 
         for round_no in range(1, max_retries + 1):
             log.info("东方财富滑块 第 %d/%d 轮", round_no, max_retries)
@@ -149,6 +155,16 @@ class EMSliderHandler(BaseChallengeHandler):
                     return True  # 验证已消失
                 log.warning("未找到验证码容器，等待重试")
                 self.page.wait_for_timeout(1200)
+                continue
+
+            # 限流提示（“当前操作频繁”）：等待 3 分钟起、连续出现则递增等待后再试
+            rate_msg = self._rate_limit_message(scene)
+            if rate_msg:
+                abort, rate_limit_streak = self._wait_rate_limit(
+                    scene, rate_msg, round_no, max_retries, rate_limit_streak
+                )
+                if abort:
+                    return False
                 continue
 
             # 错误次数过多会进入拦截态（提示"请点击/刷新重试"），必须先恢复才能继续
@@ -214,6 +230,7 @@ class EMSliderHandler(BaseChallengeHandler):
             start_y = knob_box["y"] + knob_box["height"] / 2
             slice_left = slice_box["x"]
             max_dx = max(1.0, box_box["width"] - slice_box["width"])
+            rate_limit_msg = ""
 
             for c in cand:
                 # 拖动距离 = 目标缺口X − 拼图块初始x − DRAG_OFFSET。
@@ -233,11 +250,24 @@ class EMSliderHandler(BaseChallengeHandler):
                 if self._is_success(scene):
                     log.info("东方财富滑块验证通过（第 %d 轮）", round_no)
                     return True
+                # 返回“操作频繁”限流提示：结束本轮候选，等待后重试
+                rate_msg = self._rate_limit_message(scene)
+                if rate_msg:
+                    rate_limit_msg = rate_msg
+                    break
                 # 失败后若已进入"错误次数过多"拦截态，停止本图继续试错，立即恢复换图
                 if self._recover_if_blocked(scene):
                     break
                 # 失败的候选之间稍等，让页面恢复可拖状态
                 self.page.wait_for_timeout(600)
+
+            if rate_limit_msg:
+                abort, rate_limit_streak = self._wait_rate_limit(
+                    scene, rate_limit_msg, round_no, max_retries, rate_limit_streak
+                )
+                if abort:
+                    return False
+                continue
 
             # 5) 本轮全部失败：低置信度或多轮累积 → 先 AI 辅助一次，再刷新
             if low_conf and round_no <= 2:
@@ -252,7 +282,16 @@ class EMSliderHandler(BaseChallengeHandler):
                         if self._is_success(scene):
                             log.info("AI 辅助定位缺口后验证通过（第 %d 轮）", round_no)
                             return True
+                        rate_msg = self._rate_limit_message(scene)
+                        if rate_msg:
+                            abort, rate_limit_streak = self._wait_rate_limit(
+                                scene, rate_msg, round_no, max_retries, rate_limit_streak
+                            )
+                            if abort:
+                                return False
+                            continue
 
+            rate_limit_streak = 0
             log.warning("第 %d 轮验证失败，刷新换图", round_no)
             self._refresh(scene)
 
@@ -260,6 +299,45 @@ class EMSliderHandler(BaseChallengeHandler):
         return False
 
     # ---------- 遮挡弹窗 / 激活 / 刷新 ----------
+    def _scan_tip_hits(self, scene, words) -> list[dict]:
+        try:
+            hits = scene.evaluate(
+                """(words)=>{
+                    const out=[];
+                    document.querySelectorAll('[class*=em_]').forEach(e=>{
+                        const t=(e.innerText||'').trim();
+                        if(t && t.length<40 && words.some(w=>t.indexOf(w)>=0)) out.push({cls:e.className,txt:t});
+                    });
+                    return out.slice(0,4);
+                }""", list(words))
+            return hits or []
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _rate_limit_message(self, scene) -> str:
+        """返回页面上的“操作频繁”类限流提示文本；没有返回空串。"""
+        for hit in self._scan_tip_hits(scene, RATE_LIMIT_KEYWORDS):
+            txt = (hit.get("txt") or "").strip()
+            if is_rate_limit_message(txt):
+                return txt
+        return ""
+
+    def _wait_rate_limit(self, scene, msg: str, round_no: int, max_retries: int,
+                         streak: int) -> tuple[bool, int]:
+        """检测到限流提示时按退避策略等待并刷新；返回 (是否终止, 新连续次数)。"""
+        if round_no >= max_retries:
+            log.warning("东方财富滑块提示操作频繁（%s），已达最大重试次数 %d，停止",
+                        msg, max_retries)
+            return True, streak
+        wait_s = rate_limit_wait_seconds(self.config, streak)
+        log.warning(
+            "东方财富滑块提示操作频繁（%s），等待 %d 秒（%.1f 分钟）后重试（下次 %d/%d）",
+            msg, int(wait_s), wait_s / 60, round_no + 1, max_retries,
+        )
+        self.page.wait_for_timeout(int(wait_s * 1000))
+        self._refresh(scene)
+        return False, streak + 1
+
     def _close_overlay(self) -> None:
         """关闭可能遮挡验证码的登录/广告弹窗（如独立测试页的全屏遮罩 + loginframe）。
 
@@ -281,18 +359,7 @@ class EMSliderHandler(BaseChallengeHandler):
 
         返回 True 表示检测到拦截并已执行恢复（调用方应换图重试）。
         """
-        try:
-            hits = scene.evaluate(
-                """(words)=>{
-                    const out=[];
-                    document.querySelectorAll('[class*=em_]').forEach(e=>{
-                        const t=(e.innerText||'').trim();
-                        if(t && t.length<40 && words.some(w=>t.indexOf(w)>=0)) out.push({cls:e.className,txt:t});
-                    });
-                    return out.slice(0,4);
-                }""", list(self.BLOCK_WORDS))
-        except Exception:  # noqa: BLE001
-            hits = []
+        hits = self._scan_tip_hits(scene, self.BLOCK_WORDS)
         if not hits:
             return False
 

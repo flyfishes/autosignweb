@@ -146,6 +146,9 @@ class CaptchaConfig(BaseModel):
     challenge_types: list[str] = Field(default_factory=list)
     challenge_max_steps: int = 5     # 单次流程最多串联处理的验证个数（极验→滑块→…）
     slider_prompt: str = ""          # 滑块拼图"缺口"识别提示词（空=内置默认）
+    # 滑块验证返回“操作频繁”类限流提示时：等待后再重试，连续出现则递增等待
+    slider_rate_limit_wait_seconds: int = 180       # 首次等待 3 分钟
+    slider_rate_limit_wait_multiplier: float = 2.0  # 再次提示相同结果时的等待倍率
     image_selector: str = ""      # 验证码图片元素
     input_selector: str = ""      # 验证码输入框（文本验证码用）
     submit_selector: str = ""     # 提交按钮

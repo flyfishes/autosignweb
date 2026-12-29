@@ -27,6 +27,7 @@ from ...core.logger import get_logger
 from ..ai_client import AIClient
 from ..human_mouse import human_drag
 from .base import BaseChallengeHandler
+from .rate_limit import is_rate_limit_message, rate_limit_wait_seconds
 
 log = get_logger()
 
@@ -91,6 +92,7 @@ class TcSliderPuzzleHandler(BaseChallengeHandler):
         shot.parent.mkdir(parents=True, exist_ok=True)
         ai = AIClient()
         prompt = (cfg.slider_prompt or "").strip() or DEFAULT_SLIDER_PROMPT
+        rate_limit_streak = 0
 
         for attempt in range(1, attempts + 1):
             log.info("滑块拼图尝试 %d/%d", attempt, attempts)
@@ -169,13 +171,26 @@ class TcSliderPuzzleHandler(BaseChallengeHandler):
             if state == "success" or not self.detect():
                 log.info("滑块拼图验证通过")
                 return True
+            # 先检查返回文本中的限流提示（当前操作频繁），无论状态类是什么都优先处理
+            rate_msg = self._rate_limit_message(fr)
+            if rate_msg:
+                if attempt >= attempts:
+                    log.warning("TCaptcha 提示操作频繁（%s），已达最大重试次数 %d，停止",
+                                rate_msg, attempts)
+                    return False
+                wait_s = rate_limit_wait_seconds(cfg, rate_limit_streak)
+                rate_limit_streak += 1
+                log.warning(
+                    "TCaptcha 提示操作频繁（%s），等待 %d 秒（%.1f 分钟）后重试（下次 %d/%d）",
+                    rate_msg, int(wait_s), wait_s / 60, attempt + 1, attempts,
+                )
+                self.page.wait_for_timeout(int(wait_s * 1000))
+                self._refresh(fr)
+                continue
             if state in ("fail", "error"):
                 msg = self._state_message(fr)
                 log.warning("滑块验证失败（%s：%s）", state, msg.replace("\n", " "))
-                if "频繁" in msg:
-                    # TCaptcha 限流（操作过于频繁）：继续重试只会加重，直接放弃本次
-                    log.warning("TCaptcha 触发限流，停止重试")
-                    return False
+                rate_limit_streak = 0
                 self._refresh(fr)
                 continue
             # 状态不明：验证可能未触发拖动，刷新重试
@@ -185,6 +200,17 @@ class TcSliderPuzzleHandler(BaseChallengeHandler):
         return False
 
     # ---------- 状态 / 刷新 ----------
+    def _rate_limit_message(self, fr) -> str:
+        """读取验证码 iframe/状态文本中的“当前操作频繁”类提示。"""
+        msg = self._state_message(fr)
+        if is_rate_limit_message(msg):
+            return msg.replace("\n", " ")
+        try:
+            body = (fr.locator("body").inner_text(timeout=500) or "").strip()
+        except Exception:  # noqa: BLE001
+            return ""
+        return " ".join(body.split())[:160] if is_rate_limit_message(body) else ""
+
     def _state_message(self, fr) -> str:
         try:
             return (fr.locator("#statusError").first.inner_text(timeout=500) or "").strip()
