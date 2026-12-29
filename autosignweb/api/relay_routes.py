@@ -71,8 +71,6 @@ async def api_submit(request: Request, token: str = Query(default="")):
     answer = body.get("answer", "")
     if not seed:
         raise HTTPException(status_code=400, detail="缺少 seed")
-    if not str(answer).strip():
-        raise HTTPException(status_code=400, detail="请输入验证结果")
     hub = get_hub()
     item = hub.get(seed)
     if not item:
