@@ -39,4 +39,11 @@ class PasswordLogin(BaseLogin):
             return CaptchaLogin(self.page, self.config, self.cookie_file).do_login()
 
         log.info("执行账号密码登录（账号：%s，未启用验证码处理）", mask_value(account))
-        return SimpleLogin(self.page, self.config, self.cookie_file).do_login()
+        # 未启用验证码时也要执行 password_pre_actions（如切换到"密码登录"tab），
+        # 之后再由 SimpleLogin 执行公共 pre_actions。
+        return SimpleLogin(
+            self.page,
+            self.config,
+            self.cookie_file,
+            method_actions=self.config.password_pre_actions,
+        ).do_login()

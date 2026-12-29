@@ -144,16 +144,12 @@ class BaseLogin(ABC):
                 loc = self._locator(act.selector).first
                 if act.action == "check":
                     # 复选框/标签：未选中时才点击，避免误取消
-                    checked = False
-                    tag = loc.evaluate("e => e.tagName")
-                    if tag == "INPUT":
-                        checked = loc.is_checked()
-                    else:
-                        cls = loc.get_attribute("class") or ""
-                        checked = "checked" in cls or "is-checked" in cls or "active" in cls
+                    checked = self._is_checked(loc)
                     if not checked:
                         loc.click(timeout=5000)
                         log.info("已勾选：%s", act.selector)
+                    else:
+                        log.info("已处于勾选状态，跳过：%s", act.selector)
                 else:
                     loc.click(timeout=5000)
                     log.info("已执行前置点击：%s", act.selector)
@@ -163,10 +159,88 @@ class BaseLogin(ABC):
                 else:
                     log.error("前置动作失败 %s：%s", act.selector, exc)
 
+    def _is_checked(self, loc) -> bool:
+        """判断复选框/自定义勾选控件是否已选中。
+
+        兼容：原生 input、aria-checked / data-state、label/span 上的 checked 类，
+        以及用子元素 SVG 图标表示勾选状态的自定义控件（如 smzdm 的用户协议）。
+        自定义 SVG 通过图标填充/描边颜色判断：灰色描边或白色填充视为未勾选，
+        彩色/深色填充或描边视为已勾选，避免切换登录模式后重复点击把勾选取消。
+        """
+        try:
+            tag = loc.evaluate("e => e.tagName")
+        except Exception:  # noqa: BLE001
+            return False
+        if tag == "INPUT":
+            try:
+                return bool(loc.is_checked())
+            except Exception:  # noqa: BLE001
+                return False
+        try:
+            state = loc.evaluate(
+                """(e) => {
+                    const aria = (e.getAttribute('aria-checked') || '').toLowerCase();
+                    if (aria === 'true') return true;
+                    if (aria === 'false') return false;
+                    const dataState = (
+                        e.getAttribute('data-state') || e.getAttribute('data-checked') || ''
+                    ).toLowerCase();
+                    if (['checked', 'true', 'on'].includes(dataState)) return true;
+                    if (['unchecked', 'false', 'off'].includes(dataState)) return false;
+                    const inp = e.querySelector('input[type="checkbox"], input[type="radio"]');
+                    if (inp) return !!inp.checked;
+                    const childMark = e.querySelector(
+                        '.checked, .is-checked, .active, .selected, ' +
+                        '.ant-checkbox-checked, .el-checkbox.is-checked'
+                    );
+                    if (childMark) return true;
+                    const rawCls = e.className && e.className.baseVal !== undefined
+                        ? e.className.baseVal : (e.className || '');
+                    const cls = String(rawCls || '') + ' ' + (e.getAttribute('class') || '');
+                    if (/(^|[\\s_-])(checked|is-checked|active|selected)([\\s_-]|$)/i.test(cls)) {
+                        return true;
+                    }
+                    // 自定义 SVG 勾选图标：默认未选中图标通常是白底/灰描边；
+                    // 选中后为彩色/深色填充或描边。
+                    const graphics = e.querySelectorAll(
+                        'svg path, svg circle, svg rect, svg polyline, svg polygon, svg line'
+                    );
+                    for (const g of graphics) {
+                        const cs = getComputedStyle(g);
+                        const fill = String(cs.fill || '').toLowerCase();
+                        const stroke = String(cs.stroke || '').toLowerCase();
+                        const filled = fill && fill !== 'none' && fill !== 'transparent' &&
+                            fill !== 'white' && fill !== 'rgb(255, 255, 255)' &&
+                            fill !== 'rgba(0, 0, 0, 0)';
+                        const stroked = stroke && stroke !== 'none' && stroke !== 'transparent' &&
+                            stroke !== 'rgb(255, 255, 255)' &&
+                            stroke !== 'rgba(0, 0, 0, 0)' &&
+                            stroke !== 'rgb(204, 204, 204)' &&
+                            stroke !== 'rgb(221, 221, 221)';
+                        if (filled || stroked) return true;
+                    }
+                    return false;
+                }"""
+            )
+            return bool(state)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("判断勾选状态失败：%s", exc)
+            return False
+
     def _run_method_pre_actions(self, method_actions: list[LoginAction] | None = None) -> None:
-        """按登录方式执行前置动作：方式专用动作先执行，再执行公共 pre_actions。"""
-        acts = list(method_actions or []) + list(self.config.pre_actions)
-        self._run_pre_actions(acts)
+        """按登录方式执行前置动作：方式专用动作先执行（可能切换登录模式），
+        等待页面重渲染后重新判断/执行一遍公共 pre_actions，确保切换后的状态正确。
+        """
+        acts = list(method_actions or [])
+        if acts:
+            # 方式专用动作通常用于切换登录模式/tab，可能触发登录表单异步重渲染
+            self._run_pre_actions(acts)
+            try:
+                self.page.wait_for_timeout(400)
+            except Exception:  # noqa: BLE001
+                pass
+        # 每次切换登录模式后都重新判断勾选/按钮状态并执行公共前置动作
+        self._run_pre_actions(self.config.pre_actions)
 
     def _fill_fields(self) -> None:
         for field in self.config.fields:
