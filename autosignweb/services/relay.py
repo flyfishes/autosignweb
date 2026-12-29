@@ -120,13 +120,93 @@ class RelayHub:
         return "ok"
 
 
-_HUB: RelayHub | None = None
+class RemoteRelayHub:
+    """独立进程（如 tools/ 脚本）使用的中转客户端。
+
+    任务、seed、答案事件由主 Web 服务进程内存维护；本客户端通过 HTTP 在主服务中
+    创建任务，并轮询答案接口。这样脚本进程与 Web 服务进程无需数据库即可协作。
+    """
+
+    def __init__(self) -> None:
+        self._token = env("RELAY_TOKEN", "")
+
+    def _params(self) -> dict[str, str]:
+        return {"token": self._token} if self._token else {}
+
+    def create_task(
+        self, title: str, instruction: str, image_url: str = "", page_url: str = ""
+    ) -> RelayItem:
+        import httpx
+
+        base = public_base_url()
+        payload = {
+            "title": title,
+            "instruction": instruction,
+            "image_url": image_url,
+            "page_url": page_url,
+            # 调用方会自己发送通知，避免 /api/create 重复通知
+            "notify": False,
+        }
+        try:
+            resp = httpx.post(
+                f"{base}/relay/api/create",
+                params=self._params(),
+                json=payload,
+                timeout=15,
+            )
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"无法连接中转服务 {base}：{exc}") from exc
+        if resp.status_code != 200 or not data.get("ok") or not data.get("task_id"):
+            raise RuntimeError(f"创建中转任务失败（HTTP {resp.status_code}）：{data}")
+        return RelayItem(
+            id=str(data["task_id"]),
+            title=title,
+            instruction=instruction,
+            image_url=image_url,
+            page_url=page_url,
+        )
+
+    def wait_for_answer(self, task_id: str, timeout: float) -> str:
+        import httpx
+
+        base = public_base_url()
+        url = f"{base}/relay/api/answer/{task_id}"
+        deadline = time.time() + max(0.0, float(timeout))
+        while True:
+            try:
+                resp = httpx.get(url, params=self._params(), timeout=5)
+                if resp.status_code == 404:
+                    log.warning("中转任务 %s 不存在（主服务可能已重启）", task_id)
+                    return ""
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if data.get("answered"):
+                        return str(data.get("answer") or "")
+            except Exception as exc:  # noqa: BLE001
+                log.debug("查询中转答案失败：%s", exc)
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.5, remaining))
+        log.warning("中转任务 %s 等待超时（%ss）", task_id, int(timeout))
+        return ""
 
 
-def get_hub() -> RelayHub:
+_HUB: RelayHub | RemoteRelayHub | None = None
+_SERVICE_PROCESS = False
+
+
+def mark_service_process() -> None:
+    """由主 Web 服务入口调用：标记当前进程使用本地内存 RelayHub。"""
+    global _SERVICE_PROCESS
+    _SERVICE_PROCESS = True
+
+
+def get_hub() -> RelayHub | RemoteRelayHub:
     global _HUB
     if _HUB is None:
-        _HUB = RelayHub()
+        _HUB = RelayHub() if _SERVICE_PROCESS else RemoteRelayHub()
     return _HUB
 
 

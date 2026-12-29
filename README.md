@@ -146,11 +146,13 @@ bash start_tunnel_auto.sh
 | `GET /relay/task/{task_id}?token=` | 中转页长链接 |
 | `GET /relay/image/{name}?token=` | 验证截图 / 标注图（仅 `data/` 下文件） |
 | `POST /relay/api/submit?token=` | 提交 `{seed, answer}`；校验当前 seed，成功后后台自动更新 seed；旧 seed 返回 409 |
-| `POST /relay/api/create?token=` | 创建中转任务并触发人工验证通知，返回 `task_id` 与页面路径 |
+| `POST /relay/api/create?token=` | 创建中转任务（`notify=false` 可关闭自动通知），返回 `task_id` 与页面路径 |
+| `GET /relay/api/answer/{task_id}?token=` | 供独立进程脚本轮询人工提交的答案 |
 
 ### 运维注意
 
-- **中转状态只在内存中**：任务、seed、答案与等待事件都保存在 Web 服务进程内，不写数据库；登录自动化与 Web 路由必须在同一进程运行（当前 API/定时任务执行方式满足）
+- **中转状态只在内存中**：任务、seed、答案与等待事件都保存在 Web 服务进程内，不写数据库
+- **独立进程自动走 HTTP**：主服务内的任务（API/定时）直接使用本地内存任务；`tools/` 等独立 Python 进程会自动通过主服务的 `/relay/api/create` + `/relay/api/answer/{task_id}` 协作，因此主服务需保持运行，且脚本与主服务需使用同一 `.env`（相同 `RELAY_TOKEN`/中转地址）
 - **等待人工回填期间不要重启服务**：重启会丢失全部内存中转任务与 seed，等待流程也会中断
 - **不要删除仍有待处理任务的标注图**：清理 `data/em_manual_grid_*.png` 前确认对应人工验证流程已结束
 - 失败重推时每一轮都会新建独立任务与新链接；各轮链接互不影响

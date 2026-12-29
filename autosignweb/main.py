@@ -12,7 +12,11 @@ from .api.routes import router as task_router
 from .core.config import PROJECT_ROOT
 from .core.logger import get_logger
 from .services.notify import flush_pending_notifications
+from .services.relay import mark_service_process
 from .services.scheduler import shutdown_scheduler, start_scheduler
+
+# 主服务进程使用本地内存中转中心；独立脚本进程会自动走 HTTP 客户端
+mark_service_process()
 
 log = get_logger()
 

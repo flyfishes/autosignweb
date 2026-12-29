@@ -94,21 +94,38 @@ async def api_create(request: Request, token: str = Query(default="")):
         image_url=body.get("image_url", ""),
         page_url=body.get("page_url", ""),
     )
-    # 触发人工验证通知（消息体包含中转站链接）
-    try:
-        from ..services.notify import notify_manual_verification
-        from ..services.relay import build_relay_link
+    # 默认触发人工验证通知；调用方传入 notify=false 时由调用方自己通知
+    if body.get("notify", True):
+        try:
+            from ..services.notify import notify_manual_verification
+            from ..services.relay import build_relay_link
 
-        notify_manual_verification(
-            title=item.title,
-            instruction=item.instruction,
-            relay_url=build_relay_link(item.id),
-            task_id=item.id,
-        )
-    except Exception:  # noqa: BLE001
-        pass
+            notify_manual_verification(
+                title=item.title,
+                instruction=item.instruction,
+                relay_url=build_relay_link(item.id),
+                task_id=item.id,
+            )
+        except Exception:  # noqa: BLE001
+            pass
     return {
         "ok": True,
         "task_id": item.id,
         "page_path": f"/relay/task/{item.id}?token={token}",
+    }
+
+
+@router.get("/api/answer/{task_id}")
+def api_answer(task_id: str, token: str = Query(default="")):
+    """供独立进程的登录脚本轮询人工提交的答案（纯内存任务）。"""
+    _check_token(token)
+    item = get_hub().get(task_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    answered = item.event.is_set()
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "answered": answered,
+        "answer": item.answer if answered else "",
     }
