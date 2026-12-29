@@ -51,6 +51,7 @@
 <script>
 const SEED = {{ task.id | tojson }};
 const TOKEN = {{ token | tojson }};
+let submitting = false;
 
 function setMsg(text, cls) {
   const el = document.getElementById('msg');
@@ -59,7 +60,9 @@ function setMsg(text, cls) {
 }
 
 async function submitAnswer() {
+  if (submitting) return;
   const answer = document.getElementById('answer').value.trim();
+  submitting = true;
   setMsg('提交中...', '');
   try {
     const resp = await fetch(`/relay/api/submit?token=${encodeURIComponent(TOKEN)}`, {
@@ -69,12 +72,15 @@ async function submitAnswer() {
     });
     const data = await resp.json().catch(() => ({}));
     if (resp.ok && data.ok) {
-      setMsg(data.duplicate ? '该 Seed 已提交过，本次重复提交已忽略' : '✅ 已提交', 'ok');
+      // 同一 seed 的重复提交在服务端被忽略且保留首次答案，这里统一显示提交成功
+      setMsg('✅ 已提交', 'ok');
     } else {
       setMsg('提交失败：' + (data.detail || '未知错误'), 'err');
     }
   } catch (e) {
     setMsg('提交失败：' + e.message, 'err');
+  } finally {
+    submitting = false;
   }
 }
 </script>

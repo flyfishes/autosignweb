@@ -7,8 +7,9 @@
   4) Web 路由按 seed 原子写入答案；同一 seed 重复提交会被忽略，不覆盖首次结果
 
 状态持久化在 SQLite（data/relay.db）：登录程序与 Web 服务可能是不同进程，
-因此答案统一落库，等待方同时监听内存事件与 DB 轮询。不再有自动跳转最新任务、
-关闭旧任务、待处理列表等额外状态。
+因此答案统一落库，等待方同时监听内存事件与 DB 轮询。seed 只用于关联
+「任务说明」与「唯一一次提交的答案」（relay_answers 表主键），不依赖任务状态字段，
+旧版本残留的 answered_at 不会影响新任务提交。
 """
 from __future__ import annotations
 
@@ -76,11 +77,26 @@ class RelayHub:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS relay_answers (
+                    seed TEXT PRIMARY KEY,
+                    answer TEXT NOT NULL DEFAULT '',
+                    submitted_at REAL NOT NULL
+                )
+                """
+            )
 
     def _fetch_row(self, task_id: str) -> sqlite3.Row | None:
         with self._connect() as conn:
             return conn.execute(
                 "SELECT * FROM relay_tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+
+    def _fetch_answer_row(self, seed: str) -> sqlite3.Row | None:
+        with self._connect() as conn:
+            return conn.execute(
+                "SELECT * FROM relay_answers WHERE seed = ?", (seed,)
             ).fetchone()
 
     @staticmethod
@@ -92,11 +108,7 @@ class RelayHub:
             image_url=row["image_url"] or "",
             page_url=row["page_url"] or "",
             created_at=row["created_at"] or 0,
-            answered_at=row["answered_at"] or 0,
-            answer=row["answer"] or "",
         )
-        if item.answered_at:
-            item.event.set()
         return item
 
     # ---------- 供登录程序调用 ----------
@@ -125,14 +137,10 @@ class RelayHub:
         return item
 
     def wait_for_answer(self, seed: str, timeout: float) -> str:
-        item = self._items.get(seed)
+        item = self.get(seed)
         if item is None:
-            row = self._fetch_row(seed)
-            if row is None:
-                return ""
-            item = self._row_to_item(row)
-            self._items[seed] = item
-        elif item.event.is_set():
+            return ""
+        if item.event.is_set():
             return item.answer
 
         deadline = time.time() + max(0.0, float(timeout))
@@ -145,10 +153,10 @@ class RelayHub:
             # 同进程：事件即时唤醒；跨进程：轮询 DB 拿 Web 服务写入的反馈
             if item.event.wait(timeout=min(0.5, remaining)):
                 return item.answer
-            row = self._fetch_row(seed)
-            if row is not None and row["answered_at"]:
-                item.answer = row["answer"] or ""
-                item.answered_at = row["answered_at"]
+            ans = self._fetch_answer_row(seed)
+            if ans is not None:
+                item.answer = ans["answer"] or ""
+                item.answered_at = ans["submitted_at"] or 0
                 item.event.set()
                 return item.answer
         log.warning("中转任务 %s 等待超时（%ss）", seed, int(timeout))
@@ -156,25 +164,26 @@ class RelayHub:
 
     # ---------- 供 Web 路由调用 ----------
     def submit_answer(self, seed: str, answer: str) -> bool:
-        """按 seed 提交人工结果：首次提交生效，重复 seed 返回 False 且不覆盖。"""
-        row = self._fetch_row(seed)
-        if row is None:
-            return False
-        if row["answered_at"]:
+        """按 seed 提交人工结果：relay_answers 主键保证同一 seed 只接受第一次提交。"""
+        task_row = self._fetch_row(seed)
+        if task_row is None:
             return False
         now = time.time()
-        with self._connect() as conn:
-            cur = conn.execute(
-                "UPDATE relay_tasks SET answer = ?, answered_at = ? WHERE id = ?"
-                " AND (answered_at IS NULL OR answered_at = 0)",
-                (answer, now, seed),
-            )
-            if cur.rowcount == 0:
-                return False
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO relay_answers (seed, answer, submitted_at) VALUES (?, ?, ?)",
+                    (seed, answer, now),
+                )
+        except sqlite3.IntegrityError:
+            return False  # 该 seed 已提交过
+        except Exception as exc:  # noqa: BLE001
+            log.error("中转任务 %s 写入答案失败：%s", seed, exc)
+            return False
         with self._lock:
             item = self._items.get(seed)
             if item is None:
-                item = self._row_to_item(row)
+                item = self._row_to_item(task_row)
                 self._items[seed] = item
             item.answer = answer
             item.answered_at = now
@@ -184,6 +193,7 @@ class RelayHub:
 
     def get(self, seed: str) -> RelayItem | None:
         row = self._fetch_row(seed)
+        ans = self._fetch_answer_row(seed)
         with self._lock:
             item = self._items.get(seed)
             if row is None:
@@ -191,15 +201,15 @@ class RelayHub:
             if item is None:
                 item = self._row_to_item(row)
                 self._items[seed] = item
-                return item
-            # 始终以 DB 为准同步可变字段与答复状态，避免跨进程缓存陈旧
-            item.title = row["title"] or ""
-            item.instruction = row["instruction"] or ""
-            item.image_url = row["image_url"] or ""
-            item.page_url = row["page_url"] or ""
-            item.answer = row["answer"] or ""
-            item.answered_at = row["answered_at"] or 0
-            if item.answered_at:
+            else:
+                # 以 DB 为准同步任务说明
+                item.title = row["title"] or ""
+                item.instruction = row["instruction"] or ""
+                item.image_url = row["image_url"] or ""
+                item.page_url = row["page_url"] or ""
+            if ans is not None:
+                item.answer = ans["answer"] or ""
+                item.answered_at = ans["submitted_at"] or 0
                 item.event.set()
             return item
 
