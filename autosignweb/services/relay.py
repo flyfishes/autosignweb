@@ -63,6 +63,11 @@ class RelayHub:
         log.info("创建中转任务 %s：%s", item.id, title)
         return item
 
+    async def create_task_async(
+        self, title: str, instruction: str, image_url: str = "", page_url: str = ""
+    ) -> RelayItem:
+        return self.create_task(title, instruction, image_url, page_url)
+
     def get(self, task_id: str) -> RelayItem | None:
         with self._lock:
             return self._items.get(task_id)
@@ -101,6 +106,23 @@ class RelayHub:
             return item.answer
         log.warning("中转任务 %s 等待超时（%ss）", task_id, int(timeout))
         return ""
+
+    async def wait_for_answer_async(self, task_id: str, timeout: float) -> str:
+        import asyncio
+
+        item = self.get(task_id)
+        if item is None:
+            return ""
+        if item.event.is_set():
+            return item.answer
+        deadline = time.time() + max(0.0, float(timeout))
+        while not item.event.is_set():
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                log.warning("中转任务 %s 等待超时（%ss）", task_id, int(timeout))
+                return ""
+            await asyncio.sleep(min(0.2, remaining))
+        return item.answer
 
     # ---------- 供 Web 路由调用 ----------
     def submit_answer(self, seed: str, answer: str) -> str:
@@ -167,6 +189,39 @@ class RemoteRelayHub:
             page_url=page_url,
         )
 
+    async def create_task_async(
+        self, title: str, instruction: str, image_url: str = "", page_url: str = ""
+    ) -> RelayItem:
+        import httpx
+
+        base = public_base_url()
+        payload = {
+            "title": title,
+            "instruction": instruction,
+            "image_url": image_url,
+            "page_url": page_url,
+            "notify": False,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(
+                    f"{base}/relay/api/create",
+                    params=self._params(),
+                    json=payload,
+                )
+                data = resp.json()
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"无法连接中转服务 {base}：{exc}") from exc
+        if resp.status_code != 200 or not data.get("ok") or not data.get("task_id"):
+            raise RuntimeError(f"创建中转任务失败（HTTP {resp.status_code}）：{data}")
+        return RelayItem(
+            id=str(data["task_id"]),
+            title=title,
+            instruction=instruction,
+            image_url=image_url,
+            page_url=page_url,
+        )
+
     def wait_for_answer(self, task_id: str, timeout: float) -> str:
         import httpx
 
@@ -189,6 +244,34 @@ class RemoteRelayHub:
             if remaining <= 0:
                 break
             time.sleep(min(0.5, remaining))
+        log.warning("中转任务 %s 等待超时（%ss）", task_id, int(timeout))
+        return ""
+
+    async def wait_for_answer_async(self, task_id: str, timeout: float) -> str:
+        import asyncio
+
+        import httpx
+
+        base = public_base_url()
+        url = f"{base}/relay/api/answer/{task_id}"
+        deadline = time.time() + max(0.0, float(timeout))
+        async with httpx.AsyncClient(timeout=5) as client:
+            while True:
+                try:
+                    resp = await client.get(url, params=self._params())
+                    if resp.status_code == 404:
+                        log.warning("中转任务 %s 不存在（主服务可能已重启）", task_id)
+                        return ""
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        if data.get("answered"):
+                            return str(data.get("answer") or "")
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("查询中转答案失败：%s", exc)
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(0.5, remaining))
         log.warning("中转任务 %s 等待超时（%ss）", task_id, int(timeout))
         return ""
 
