@@ -312,22 +312,3 @@ class AICaptchaResult(BaseModel):
     clicks: list[dict] = Field(default_factory=list)  # [{"x": 0-1000, "y": 0-1000, "label": "..."}]
     reason: str = ""
 
-
-# ---------- 中转站 ----------
-class RelayTaskStatus(str, Enum):
-    PENDING = "pending"
-    ANSWERED = "answered"
-    EXPIRED = "expired"
-    CANCELLED = "cancelled"
-
-
-class RelayTask(BaseModel):
-    id: str
-    title: str
-    instruction: str
-    image_url: str = ""
-    page_url: str = ""
-    status: RelayTaskStatus = RelayTaskStatus.PENDING
-    answer: str = ""
-    created_at: float = 0
-    answered_at: float = 0

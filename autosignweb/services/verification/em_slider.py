@@ -678,8 +678,8 @@ class EMSliderHandler(BaseChallengeHandler):
                      grid_step: int = 20) -> bool:
         """人工中转验证：页面叠加坐标网格 → 标注图推中转/发通知 → 等回填 → 拟人拖动。
 
-        每次尝试都新建独立中转任务（新链接 + 新图 + 可提交按钮）；上一轮未答复的
-        旧任务会被关闭为过期，旧页面轮询到更新的任务时会自动跳转到最新链接。
+        每次尝试都新建独立中转任务（新 seed + 新链接 + 新图 + 可提交按钮），
+        各轮互不干扰；同一 seed 仅接受一次提交（由中转站按 seed 去重）。
         """
         import uuid
 
@@ -692,124 +692,114 @@ class EMSliderHandler(BaseChallengeHandler):
         data_dir.mkdir(parents=True, exist_ok=True)
         self._close_overlay()
         attempts = max(1, int(max_attempts))
-        active_task_id = ""
-        try:
-            for attempt in range(1, attempts + 1):
-                scene = self._scene()
-                if scene is None:
-                    log.warning("人工验证：未找到验证码容器")
-                    return False
-                knob = scene.locator(self.KNOB_SEL).first
-                self._activate(knob)
-                box = scene.locator(self.BOX_SEL).first
-                try:
-                    box_box = box.bounding_box()
-                    slice_box = scene.locator(self.SLICE_SEL).first.bounding_box()
-                    knob_box = knob.bounding_box()
-                    if not (box_box and slice_box and knob_box):
-                        raise RuntimeError("元素不可见或无边界框")
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("人工验证：获取坐标失败 %s", exc)
-                    self._refresh(scene)
-                    continue
-
-                # 1) 干净截图（不能带页面网格覆盖层，否则与标注图叠加）
-                # 默认完整图(fullbg)盖在最上层，直接截图看不到缺口和拼图块；
-                # 必须先切换为「缺口图(cut_bg) + 拼图块(slice)」再截。
-                self._clear_page_grid()
-                raw = data_dir / f"em_manual_raw_{uuid.uuid4().hex[:8]}.png"
-                grid_name = f"em_manual_grid_{uuid.uuid4().hex[:10]}.png"
-                grid_path = data_dir / grid_name
-                try:
-                    self._show_gap_with_slice(scene)
-                    box.screenshot(path=str(raw))
-                    # 网格调淡调细：1px 半透明线 + 更淡的棋盘格底纹，避免盖住拼图块和缺口
-                    info = draw_chess_grid(
-                        raw, grid_path, step=grid_step, major_every=1,
-                        major_rgba=(255, 220, 0, 115),
-                        light_tile_rgba=(255, 255, 255, 12),
-                        dark_tile_rgba=(0, 0, 0, 10),
-                        label_bg_rgba=(0, 0, 0, 145),
-                        major_width=1,
-                        label_font_size=9,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("人工验证：截图/标注失败 %s", exc)
-                    self._restore_layers(scene)
-                    self._refresh(scene)
-                    continue
-                finally:
-                    raw.unlink(missing_ok=True)
-                self._restore_layers(scene)
-                width = info["width"]
-
-                # 2) 页面上直接叠加坐标网格线（有头窗口里肉眼可读 x）
-                # 保持「缺口图 + 拼图块」可见，人工在窗口里看到的就是标注图同款画面
-                self._show_gap_with_slice(scene)
-                self._draw_page_grid(box_box, step=grid_step)
-
-                # 3) 新建本轮独立中转任务 + 发通知（新链接、新图、全新待提交状态）
-                instruction = self.MANUAL_INSTRUCTION + f"（图片 {info['width']}×{info['height']}，x 范围 0-{width}）"
-                item = hub.create_task(
-                    title=f"东方财富滑块人工验证（第 {attempt}/{attempts} 次）",
-                    instruction=instruction,
-                    image_url=f"/relay/image/{grid_name}?v={attempt}",
-                    page_url=self.page.url,
-                )
-                if active_task_id:
-                    # 上一轮任务若还没答复则标记过期，避免旧页面一直停在旧图/已提交
-                    hub.close_task(active_task_id, "已推送新一轮验证，请使用最新链接")
-                active_task_id = item.id
-                link = build_relay_link(item.id)
-                log.info("人工验证第 %d/%d 次 | 标注图 %s | 链接：%s",
-                         attempt, attempts, grid_path, link)
-                print(f"[MANUAL] 人工验证链接：{link}", flush=True)
-                notify_manual_verification(
-                    title=f"东方财富滑块（第 {attempt}/{attempts} 次）",
-                    instruction=instruction,
-                    relay_url=link,
-                    task_id=item.id,
-                )
-
-                # 4) 等待人工回填结果
-                log.info("等待人工回填缺口 x 坐标（最多 %ss）…", timeout)
-                answer = (hub.wait_for_answer(item.id, timeout) or "").strip()
-                self._clear_page_grid()
-                self._restore_layers(scene)
-                if not answer:
-                    log.warning("人工验证第 %d 次等待超时", attempt)
-                    self._refresh(scene)
-                    continue
-
-                kind, value = self._parse_manual_answer(answer, width)
-                if value is None:
-                    log.warning("人工输入无法解析或超出范围：%r", answer)
-                    self._refresh(scene)
-                    continue
-
-                dx = value if kind == "dx" else (box_box["x"] + value) - slice_box["x"] - self.DRAG_OFFSET
-                log.info("人工回填 %r → %s=%s，拟人拖动 dx=%.1f", answer, kind, value, dx)
-                human_drag(
-                    self.page,
-                    knob_box["x"] + knob_box["width"] / 2,
-                    knob_box["y"] + knob_box["height"] / 2,
-                    dx,
-                    humanize=getattr(self.config, "click_humanize", True),
-                )
-                self.page.wait_for_timeout(1500)
-                if self._is_success(scene):
-                    log.info("人工验证通过（第 %d 次）", attempt)
-                    return True
-
-                log.warning("人工验证第 %d 次未通过，刷新换图重发", attempt)
+        for attempt in range(1, attempts + 1):
+            scene = self._scene()
+            if scene is None:
+                log.warning("人工验证：未找到验证码容器")
+                return False
+            knob = scene.locator(self.KNOB_SEL).first
+            self._activate(knob)
+            box = scene.locator(self.BOX_SEL).first
+            try:
+                box_box = box.bounding_box()
+                slice_box = scene.locator(self.SLICE_SEL).first.bounding_box()
+                knob_box = knob.bounding_box()
+                if not (box_box and slice_box and knob_box):
+                    raise RuntimeError("元素不可见或无边界框")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("人工验证：获取坐标失败 %s", exc)
                 self._refresh(scene)
+                continue
 
-            log.warning("人工验证累计 %d 次均未通过", attempts)
-            return False
-        finally:
-            if active_task_id:
-                # 收尾：最后一次任务若仍无人答复则关闭；已有人工答复的保持原样
-                hub.close_task(active_task_id, "验证流程已结束")
+            # 1) 干净截图（不能带页面网格覆盖层，否则与标注图叠加）
+            # 默认完整图(fullbg)盖在最上层，直接截图看不到缺口和拼图块；
+            # 必须先切换为「缺口图(cut_bg) + 拼图块(slice)」再截。
+            self._clear_page_grid()
+            raw = data_dir / f"em_manual_raw_{uuid.uuid4().hex[:8]}.png"
+            grid_name = f"em_manual_grid_{uuid.uuid4().hex[:10]}.png"
+            grid_path = data_dir / grid_name
+            try:
+                self._show_gap_with_slice(scene)
+                box.screenshot(path=str(raw))
+                # 网格调淡调细：1px 半透明线 + 更淡的棋盘格底纹，避免盖住拼图块和缺口
+                info = draw_chess_grid(
+                    raw, grid_path, step=grid_step, major_every=1,
+                    major_rgba=(255, 220, 0, 115),
+                    light_tile_rgba=(255, 255, 255, 12),
+                    dark_tile_rgba=(0, 0, 0, 10),
+                    label_bg_rgba=(0, 0, 0, 145),
+                    major_width=1,
+                    label_font_size=9,
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning("人工验证：截图/标注失败 %s", exc)
+                self._restore_layers(scene)
+                self._refresh(scene)
+                continue
+            finally:
+                raw.unlink(missing_ok=True)
+            self._restore_layers(scene)
+            width = info["width"]
+
+            # 2) 页面上直接叠加坐标网格线（有头窗口里肉眼可读 x）
+            # 保持「缺口图 + 拼图块」可见，人工在窗口里看到的就是标注图同款画面
+            self._show_gap_with_slice(scene)
+            self._draw_page_grid(box_box, step=grid_step)
+
+            # 3) 新建本轮独立中转任务 + 发通知（新链接、新图、全新待提交状态）
+            instruction = self.MANUAL_INSTRUCTION + f"（图片 {info['width']}×{info['height']}，x 范围 0-{width}）"
+            item = hub.create_task(
+                title=f"东方财富滑块人工验证（第 {attempt}/{attempts} 次）",
+                instruction=instruction,
+                image_url=f"/relay/image/{grid_name}?v={attempt}",
+                page_url=self.page.url,
+            )
+            link = build_relay_link(item.id)
+            log.info("人工验证第 %d/%d 次 | 标注图 %s | 链接：%s",
+                     attempt, attempts, grid_path, link)
+            print(f"[MANUAL] 人工验证链接：{link}", flush=True)
+            notify_manual_verification(
+                title=f"东方财富滑块（第 {attempt}/{attempts} 次）",
+                instruction=instruction,
+                relay_url=link,
+                task_id=item.id,
+            )
+
+            # 4) 等待人工回填结果
+            log.info("等待人工回填缺口 x 坐标（最多 %ss）…", timeout)
+            answer = (hub.wait_for_answer(item.id, timeout) or "").strip()
+            self._clear_page_grid()
+            self._restore_layers(scene)
+            if not answer:
+                log.warning("人工验证第 %d 次等待超时", attempt)
+                self._refresh(scene)
+                continue
+
+            kind, value = self._parse_manual_answer(answer, width)
+            if value is None:
+                log.warning("人工输入无法解析或超出范围：%r", answer)
+                self._refresh(scene)
+                continue
+
+            dx = value if kind == "dx" else (box_box["x"] + value) - slice_box["x"] - self.DRAG_OFFSET
+            log.info("人工回填 %r → %s=%s，拟人拖动 dx=%.1f", answer, kind, value, dx)
+            human_drag(
+                self.page,
+                knob_box["x"] + knob_box["width"] / 2,
+                knob_box["y"] + knob_box["height"] / 2,
+                dx,
+                humanize=getattr(self.config, "click_humanize", True),
+            )
+            self.page.wait_for_timeout(1500)
+            if self._is_success(scene):
+                log.info("人工验证通过（第 %d 次）", attempt)
+                return True
+
+            log.warning("人工验证第 %d 次未通过，刷新换图重发", attempt)
+            self._refresh(scene)
+
+        log.warning("人工验证累计 %d 次均未通过", attempts)
+        return False
 
     @staticmethod
     def _parse_manual_answer(answer: str, width: int) -> tuple[str, float | None]:

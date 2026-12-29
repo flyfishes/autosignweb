@@ -1,14 +1,14 @@
 """公网中转站核心：人工验证协同（支持跨进程共享状态）。
 
-流程：
-  1) 登录程序 create_task() 提交验证页/说明 -> 得到 task_id 与公网链接
-  2) 登录程序 wait_for_answer() 阻塞等待人工反馈
-  3) 人工访问中转站页面，查看说明并提交结果 -> Web 路由调用 submit_answer()
-  4) 等待被唤醒，登录程序拿到答案继续
+简化流程：
+  1) 登录程序 create_task() 提交验证页/说明 -> 得到唯一 seed 与公网链接
+  2) 登录程序 wait_for_answer(seed) 阻塞等待人工反馈
+  3) 人工访问中转站页面，查看说明并提交「seed + 结果」
+  4) Web 路由按 seed 原子写入答案；同一 seed 重复提交会被忽略，不覆盖首次结果
 
-状态持久化在 SQLite（data/relay.db）：
-  - 登录程序与 Web 服务通常是两个进程（脚本独立运行 + uvicorn 服务），
-    内存态无法互通，因此统一落库，等待方同时监听内存事件与 DB 轮询。
+状态持久化在 SQLite（data/relay.db）：登录程序与 Web 服务可能是不同进程，
+因此答案统一落库，等待方同时监听内存事件与 DB 轮询。不再有自动跳转最新任务、
+关闭旧任务、待处理列表等额外状态。
 """
 from __future__ import annotations
 
@@ -22,8 +22,6 @@ from typing import Any
 
 from ..core.config import PROJECT_ROOT, env, get_settings
 from ..core.logger import get_logger
-from ..core.models import RelayTaskStatus
-
 log = get_logger()
 
 
@@ -40,8 +38,9 @@ class RelayItem:
     event: threading.Event = field(default_factory=threading.Event)
 
     @property
-    def status(self) -> RelayTaskStatus:
-        return RelayTaskStatus.ANSWERED if self.event.is_set() else RelayTaskStatus.PENDING
+    def seed(self) -> str:
+        """本次人工验证的唯一 seed（与任务 id 一致）。"""
+        return self.id
 
 
 class RelayHub:
@@ -125,41 +124,14 @@ class RelayHub:
         log.info("创建中转任务 %s：%s", item.id, title)
         return item
 
-    def close_task(self, task_id: str, note: str = "验证已结束") -> bool:
-        """关闭未答复的中转任务（标记过期，不再出现在 pending 列表）。
-
-        已答复（已有人工结果）的任务保持不变；用于新一轮重推时把上一轮旧任务置为过期，
-        旧页面轮询发现后会自动跳转到最新一轮任务。
-        """
-        row = self._fetch_row(task_id)
-        if row is None:
-            return False
-        if row["answered_at"]:
-            return False
-        now = time.time()
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE relay_tasks SET answer = ?, answered_at = ? WHERE id = ?"
-                " AND (answered_at IS NULL OR answered_at = 0)",
-                (note, now, task_id),
-            )
-        with self._lock:
-            item = self._items.get(task_id)
-            if item is not None:
-                item.answer = note
-                item.answered_at = now
-                item.event.set()
-        log.info("中转任务 %s 已关闭：%s", task_id, note)
-        return True
-
-    def wait_for_answer(self, task_id: str, timeout: float) -> str:
-        item = self._items.get(task_id)
+    def wait_for_answer(self, seed: str, timeout: float) -> str:
+        item = self._items.get(seed)
         if item is None:
-            row = self._fetch_row(task_id)
+            row = self._fetch_row(seed)
             if row is None:
                 return ""
             item = self._row_to_item(row)
-            self._items[task_id] = item
+            self._items[seed] = item
         elif item.event.is_set():
             return item.answer
 
@@ -173,19 +145,19 @@ class RelayHub:
             # 同进程：事件即时唤醒；跨进程：轮询 DB 拿 Web 服务写入的反馈
             if item.event.wait(timeout=min(0.5, remaining)):
                 return item.answer
-            row = self._fetch_row(task_id)
+            row = self._fetch_row(seed)
             if row is not None and row["answered_at"]:
                 item.answer = row["answer"] or ""
                 item.answered_at = row["answered_at"]
                 item.event.set()
                 return item.answer
-        log.warning("中转任务 %s 等待超时（%ss）", task_id, int(timeout))
+        log.warning("中转任务 %s 等待超时（%ss）", seed, int(timeout))
         return ""
 
     # ---------- 供 Web 路由调用 ----------
-    def submit_answer(self, task_id: str, answer: str) -> bool:
-        """提交人工结果；任务不存在、已答复或已过期关闭时返回 False，不覆盖已有结果。"""
-        row = self._fetch_row(task_id)
+    def submit_answer(self, seed: str, answer: str) -> bool:
+        """按 seed 提交人工结果：首次提交生效，重复 seed 返回 False 且不覆盖。"""
+        row = self._fetch_row(seed)
         if row is None:
             return False
         if row["answered_at"]:
@@ -195,33 +167,32 @@ class RelayHub:
             cur = conn.execute(
                 "UPDATE relay_tasks SET answer = ?, answered_at = ? WHERE id = ?"
                 " AND (answered_at IS NULL OR answered_at = 0)",
-                (answer, now, task_id),
+                (answer, now, seed),
             )
             if cur.rowcount == 0:
                 return False
         with self._lock:
-            item = self._items.get(task_id)
+            item = self._items.get(seed)
             if item is None:
                 item = self._row_to_item(row)
-                self._items[task_id] = item
+                self._items[seed] = item
             item.answer = answer
             item.answered_at = now
             item.event.set()
-        log.info("中转任务 %s 收到人工反馈", task_id)
+        log.info("中转任务 %s 收到人工反馈", seed)
         return True
 
-    def get(self, task_id: str) -> RelayItem | None:
-        row = self._fetch_row(task_id)
+    def get(self, seed: str) -> RelayItem | None:
+        row = self._fetch_row(seed)
         with self._lock:
-            item = self._items.get(task_id)
+            item = self._items.get(seed)
             if row is None:
                 return item
             if item is None:
                 item = self._row_to_item(row)
-                self._items[task_id] = item
+                self._items[seed] = item
                 return item
-            # 始终以 DB 为准同步可变字段与答复状态，避免跨进程缓存陈旧：
-            # 其它进程可能刚提交了答复，或刚创建/关闭了任务
+            # 始终以 DB 为准同步可变字段与答复状态，避免跨进程缓存陈旧
             item.title = row["title"] or ""
             item.instruction = row["instruction"] or ""
             item.image_url = row["image_url"] or ""
@@ -230,28 +201,7 @@ class RelayHub:
             item.answered_at = row["answered_at"] or 0
             if item.answered_at:
                 item.event.set()
-            elif item.event.is_set():
-                item.event.clear()
             return item
-
-    def list_pending(self) -> list[dict[str, Any]]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM relay_tasks WHERE answered_at IS NULL OR answered_at = 0"
-                " ORDER BY created_at DESC"
-            ).fetchall()
-        return [
-            {
-                "id": r["id"],
-                "title": r["title"],
-                "instruction": r["instruction"],
-                "image_url": r["image_url"],
-                "page_url": r["page_url"],
-                "created_at": r["created_at"],
-                "answered": False,
-            }
-            for r in rows
-        ]
 
 
 _HUB: RelayHub | None = None
@@ -396,12 +346,12 @@ def public_base_url() -> str:
     return select_public_base_url()
 
 
-def build_relay_link(task_id: str) -> str:
-    """构造人工访问的中转站短链接（token 放路径里，避免查询串被截断导致 403）。"""
+def build_relay_link(seed: str) -> str:
+    """构造人工访问的中转站短链接（seed；token 放路径里，避免查询串被截断导致 403）。"""
     token = env("RELAY_TOKEN", "")
     if token:
-        return f"{public_base_url()}/relay/r/{task_id}/{token}"
-    return f"{public_base_url()}/relay/task/{task_id}"
+        return f"{public_base_url()}/relay/r/{seed}/{token}"
+    return f"{public_base_url()}/relay/task/{seed}"
 
 
 def notify_webhook(text: str) -> None:

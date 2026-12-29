@@ -123,7 +123,7 @@ bash start_tunnel_auto.sh
 
 把隧道公网地址填入 `.env` 的 `RELAY_PUBLIC_BASE_URLS`（支持逗号/空格分隔多个候选；
 兼容旧的单值 `RELAY_PUBLIC_BASE_URL`）。任务需要人工验证时，系统会生成短链接
-`https://<公网地址>/relay/r/<task_id>/<token>`（token 放在路径里，避免查询串被聊天工具截断），
+`https://<公网地址>/relay/r/<seed>/<token>`（seed 为本次人工验证的唯一标识，token 放在路径里，避免查询串被聊天工具截断），
 通过 webhook 推送。人工打开链接、查看截图、提交结果即可。
 
 > 安全提示：务必把 `RELAY_TOKEN` 改为随机串；中转页面与接口均校验该 token。
@@ -131,23 +131,21 @@ bash start_tunnel_auto.sh
 
 ### 中转页行为
 
-- 每 2 秒轮询一次任务状态，**检测到更新的待处理任务自动跳转到最新链接**（只向前跳，不会回跳旧任务）
-- 图片地址变化时自动换图并恢复提交按钮；图片加载失败（旧任务图已清理/过期）会提示并尝试跳转最新任务
-- 提交后按钮置灰并显示"已提交"；链接已失效、已提交或已过期时提交返回 **409**，页面提示并自动跟随最新一轮
-- 中转页、任务状态与图片响应均带 `Cache-Control: no-store`，避免浏览器缓存旧图/旧页面
+- 页面只展示本次验证的说明、截图和输入框，不轮询状态、不自动跳转
+- 页面上生成一个唯一 `seed`，输入结果并提交时同时提交 `seed + answer`
+- 服务端按 `seed` 去重：同一 `seed` 只接受第一次提交；重复提交被忽略且不会覆盖已有答案
+- 页面提交成功后按钮置灰；失败时可重新点击提交（仍使用同一 `seed`）
+- 中转页与图片响应带 `Cache-Control: no-store`，避免浏览器缓存旧内容
 
 ### 中转站接口（均需 `token` 鉴权）
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /relay/r/{task_id}/{token}` | 中转页短链接（通知里推送的地址） |
-| `GET /relay/task/{task_id}?token=` | 中转页长链接（兼容旧链接） |
+| `GET /relay/r/{seed}/{token}` | 中转页短链接（通知里推送的地址） |
+| `GET /relay/task/{seed}?token=` | 中转页长链接 |
 | `GET /relay/image/{name}?token=` | 验证截图 / 标注图（仅 `data/` 下文件） |
-| `GET /relay/api/task/{task_id}?token=` | 任务状态与最新图片地址（供页面轮询） |
-| `GET /relay/api/latest?token=&exclude=&since=` | 更新的待处理任务（自动跟随用；只看 `since` 之后、15 分钟内且图片存在的任务） |
-| `POST /relay/api/submit?token=` | 提交人工结果；已提交/已过期返回 409，不覆盖已有答案 |
-| `GET /relay/api/pending?token=` | 当前待处理任务列表 |
-| `POST /relay/api/create?token=` | 创建中转任务并触发人工验证通知（供外部集成） |
+| `POST /relay/api/submit?token=` | 提交 `{seed, answer}`；同一 seed 首次有效，重复提交返回 `duplicate: true` 且不覆盖 |
+| `POST /relay/api/create?token=` | 创建中转任务（生成唯一 seed）并触发人工验证通知，返回 `seed` 与页面路径 |
 
 ### 运维注意
 
@@ -162,7 +160,7 @@ bash start_tunnel_auto.sh
 
 - **事件类型**：`task.success`（任务完成，含 `already_signed`）、`task.failed`（任务失败）、`manual_verification.required`（触发人工验证）
 - **合并推送**：同一批（并发或连续）执行的成功任务，会在最后一个任务结束后等待 `merge_window_seconds`（默认 5 秒，期间有新任务启动则继续等待）合并成一条 `task.success` 通知，只推送一次 Webhook；失败任务不参与合并，逐条立即推送 `task.failed`。合并消息的 `title` 为 `任务完成（N 个任务）`，`content` 按行列出每个任务的名称、状态、说明与耗时，另提供 `task_count`、`tasks` 字段（各任务明细）。`merge_success: false` 可关闭合并、恢复逐条推送；服务关闭时会把缓冲区中的成功通知立即推送。
-- **人工验证通知**：消息体中固定包含 `relay_url` 字段（中转站短链接），同时带 `task_id`、`title`、`instruction` 等；失败重推时每轮推送新的 `relay_url`，旧页面会自动跟随到最新一轮
+- **人工验证通知**：消息体中固定包含 `relay_url` 字段（中转站短链接），同时带 `task_id`（即 seed）、`title`、`instruction` 等；失败重推时每轮推送新的 seed 与 `relay_url`，各轮链接互不影响
 - **默认通道**：自定义 Webhook，`POST` JSON，默认 `Authorization: Bearer <NOTIFY_WEBHOOK_TOKEN>` 鉴权
 - **消息体自定义**：`body_template` 支持三种写法（自动识别）：① YAML 字典/列表（转 JSON 发送）；② JSON 字符串（单行或 `|` 多行块）；③ 纯文本模板。占位符统一为 `{{字段}}`
 - **环境变量兜底**：未配置 `notifications` 时自动读取 `NOTIFY_WEBHOOK_URL` 与 `NOTIFY_WEBHOOK_TOKEN`
@@ -339,10 +337,9 @@ captcha:
    直接截看不到缺口）；截完恢复图层
 2. 生成带坐标网格的标注图（`manual_grid.draw_chess_grid`，1px 淡黄线 + 淡棋盘底纹 + 小号刻度），
    同时在有头页面叠加坐标网格（`pointer-events:none`，不影响拖动）
-3. 每一轮**新建独立中转任务**：新 `task_id`、新链接、新标注图，通过 webhook 推送人工验证通知；
-   上一轮未答复任务 `close_task()` 标记过期，旧页面轮询到新任务后自动跳转
+3. 每一轮**新建独立中转任务**：新 seed、新链接、新标注图，通过 webhook 推送人工验证通知；
+   各轮任务相互独立，同一 seed 只接受一次提交
 4. 等待人工回填（`hub.wait_for_answer`）→ 解析 → 拟人拖动 → 成功判定；失败则刷新换图进入下一轮；
-   流程结束在 `finally` 中关闭仍未答复的任务
 
 人工回填格式：
 
