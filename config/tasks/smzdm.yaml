@@ -108,6 +108,10 @@ login:
     send_code_selector: ".login-container__sms-btn"
     code_selector: "input[placeholder='请输入验证码']"
     resend_wait_ms: 2500            # 点击获取验证码后等待(ms)
+    # 站点提示“短信获取间隔时间太短/操作频繁”时：等待后再试，连续出现则递增等待
+    max_send_attempts: 3            # 获取验证码最多点击/重试次数
+    rate_limit_wait_seconds: 60     # 首次等待 60 秒（站点倒计时通常为 60 秒）
+    rate_limit_wait_multiplier: 2.0 # 再次出现相同提示时等待时间倍率
     relay_timeout: 900              # 等待人工回填验证码超时(秒)
     code_pattern: "^\\d{4,8}$"      # 回填验证码格式（4-8 位数字）
 

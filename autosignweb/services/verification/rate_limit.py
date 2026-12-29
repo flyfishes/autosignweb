@@ -1,4 +1,4 @@
-"""滑块验证码限流提示（“操作频繁”）统一检测与退避等待。"""
+"""验证码/短信限流提示（“操作频繁”“间隔时间太短”）统一检测与退避等待。"""
 from __future__ import annotations
 
 from typing import Any
@@ -32,16 +32,23 @@ def rate_limit_wait_seconds(config: Any, streak: int) -> float:
     """
     base = getattr(config, "slider_rate_limit_wait_seconds", DEFAULT_WAIT_SECONDS)
     multiplier = getattr(config, "slider_rate_limit_wait_multiplier", DEFAULT_WAIT_MULTIPLIER)
+    return backoff_seconds(base, multiplier, streak)
+
+
+def backoff_seconds(base: Any, multiplier: Any, streak: int, *,
+                    default_wait: float = DEFAULT_WAIT_SECONDS,
+                    default_multiplier: float = DEFAULT_WAIT_MULTIPLIER) -> float:
+    """通用退避等待计算：base * multiplier^streak（连续限流次数从 0 开始）。"""
     try:
         base = float(base)
     except (TypeError, ValueError):
-        base = float(DEFAULT_WAIT_SECONDS)
+        base = float(default_wait)
     try:
         multiplier = float(multiplier)
     except (TypeError, ValueError):
-        multiplier = DEFAULT_WAIT_MULTIPLIER
+        multiplier = float(default_multiplier)
     if base <= 0:
-        base = float(DEFAULT_WAIT_SECONDS)
+        base = float(default_wait)
     if multiplier < 1:
         multiplier = 1.0
     return base * (multiplier ** max(0, int(streak)))

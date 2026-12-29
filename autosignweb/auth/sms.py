@@ -16,12 +16,19 @@ from ..core.models import SmsConfig
 from ..services.notify import notify_manual_verification
 from ..services.relay import build_relay_link, get_hub
 from ..services.verification import detect_challenge, solve_challenges
+from ..services.verification.rate_limit import backoff_seconds
 from .base import BaseLogin, resolve_field_value
 
 log = get_logger()
 
 
 class SmsCodeLogin(BaseLogin):
+    # 短信发送接口返回的限流/间隔受限提示关键词
+    SEND_LIMIT_KEYWORDS = (
+        "间隔时间太短", "间隔太短", "太短", "操作频繁", "频繁",
+        "上限", "限流", "次日", "明天", "次数", "稍后",
+    )
+
     def _has_challenge(self) -> bool:
         return detect_challenge(
             self.page, self.config.captcha, frame_selector=self.config.frame_selector
@@ -133,12 +140,17 @@ class SmsCodeLogin(BaseLogin):
         try:
             btn = self._locator(cfg.send_code_selector).first
             text = (btn.inner_text(timeout=1500) or "").strip()
-            if btn.is_disabled():
-                log.info("发送按钮状态：%r（已禁用=已发送/倒计时）", text)
-                return True
             if any(k in text for k in ("重新获取", "秒", "已发送", "发送中")):
                 log.info("发送按钮状态：%r", text)
                 return True
+            if btn.is_disabled():
+                # 按钮禁用也可能是手机号为空/格式不合法导致；只有文案已不是
+                # 默认“获取验证码”类按钮时才视为已发送/倒计时中。
+                default_texts = ("获取验证码", "发送验证码", "获取短信验证码", "获取语音验证码")
+                if not any(k in text for k in default_texts):
+                    log.info("发送按钮状态：%r（已禁用=已发送/倒计时）", text)
+                    return True
+                log.debug("发送按钮处于禁用状态但文案仍为默认值 %r，按未发送处理", text)
         except Exception as exc:  # noqa: BLE001
             log.debug("读取发送按钮状态失败：%s", exc)
         return False
@@ -147,7 +159,7 @@ class SmsCodeLogin(BaseLogin):
         """收集页面（含 iframe）中可见的短提示文本，用于诊断发送失败/频繁等。"""
         js = """
         () => {
-          const kw = ['频繁', '上限', '稍后', '失败', '限流', '次日', '明天', '次数', '间隔'];
+          const kw = ['频繁', '上限', '稍后', '失败', '限流', '次日', '明天', '次数', '间隔', '太短'];
           const out = [];
           for (const el of document.querySelectorAll('body *')) {
             if (el.children.length) continue;
@@ -168,11 +180,18 @@ class SmsCodeLogin(BaseLogin):
         return " | ".join(tips)
 
     def _request_sms_code(self, cfg: SmsConfig) -> bool:
-        """点击"获取验证码"；若触发人机验证则自动处理，并确认短信确实已下发。"""
-        for attempt in range(1, 4):
-            # 重试前先确认按钮是否其实已进入倒计时（避免重复点击）
-            if attempt > 1 and self._sms_sent(cfg):
-                log.info("短信验证码已下发")
+        """点击"获取验证码"；若触发人机验证则自动处理，并确认短信确实已下发。
+
+        当站点返回“短信获取间隔时间太短/操作频繁”等限流提示时，按退避策略等待后重试，
+        避免在 10 秒级别内反复点击加重限流；连续出现相同提示时等待时间递增，
+        达到 max_send_attempts 后停止点击，继续等待人工回填。
+        """
+        attempts = max(1, int(cfg.max_send_attempts or 3))
+        limit_streak = 0
+        for attempt in range(1, attempts + 1):
+            # 点击前先确认按钮是否已处于倒计时/已发送状态，避免重复点击触发限流
+            if self._sms_sent(cfg):
+                log.info("短信验证码已处于发送/倒计时状态，无需重复点击")
                 return True
             try:
                 self._locator(cfg.send_code_selector).first.click(timeout=8000)
@@ -200,9 +219,30 @@ class SmsCodeLogin(BaseLogin):
                 attempt,
                 f"，页面提示：{tips}" if tips else "",
             )
-            if tips and any(k in tips for k in ("频繁", "上限", "限流", "次日", "明天", "次数")):
-                log.warning("站点提示发送受限，停止重试点击，继续等待人工回填（若手机未收到短信将超时）")
-                return True
+            if tips and any(k in tips for k in self.SEND_LIMIT_KEYWORDS):
+                if attempt >= attempts:
+                    log.warning(
+                        "站点提示发送受限/间隔过短（%s），已重试 %d 次，停止重复点击；"
+                        "继续等待人工回填（若手机未收到短信将超时）",
+                        tips, attempts,
+                    )
+                    return True
+                wait_s = backoff_seconds(
+                    getattr(cfg, "rate_limit_wait_seconds", 60),
+                    getattr(cfg, "rate_limit_wait_multiplier", 2.0),
+                    limit_streak,
+                    default_wait=60.0,
+                )
+                limit_streak += 1
+                log.warning(
+                    "站点提示发送受限/间隔过短，等待 %d 秒（%.1f 分钟）后重试"
+                    "（下次 %d/%d）：%s",
+                    int(wait_s), wait_s / 60, attempt + 1, attempts, tips,
+                )
+                self.page.wait_for_timeout(int(wait_s * 1000))
+                continue
+
+            limit_streak = 0
 
         log.warning("多次尝试后仍未确认短信下发状态，继续等待人工回填（若未收到短信将超时）")
         return True

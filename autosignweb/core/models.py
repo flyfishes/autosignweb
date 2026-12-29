@@ -198,6 +198,10 @@ class SmsConfig(BaseModel):
     resend_wait_ms: int = 2500        # 点击获取验证码后的等待(ms)
     relay_timeout: int = 300          # 等待人工回填验证码超时(秒)
     code_pattern: str = ""            # 可选：回填内容校验正则，如 "^\\d{4,8}$"
+    max_send_attempts: int = 3        # 获取验证码最多点击/重试次数
+    # 站点返回“短信获取间隔时间太短/操作频繁”等限流提示时：等待后再试，连续出现则递增
+    rate_limit_wait_seconds: int = 60          # 首次等待 60 秒
+    rate_limit_wait_multiplier: float = 2.0    # 再次出现相同结果时的等待倍率
 
 
 class AutoLoginConfig(BaseModel):
