@@ -184,10 +184,7 @@ class EMSliderHandler(BaseChallengeHandler):
 
             # 1) 等待目标图块渲染 + 清洗样式
             self._activate(knob)
-            try:
-                self.page.add_style_tag(content=CLEAN_CSS)
-            except Exception:  # noqa: BLE001
-                pass
+            self._inject_clean_css(scene)
 
             box = scene.locator(self.BOX_SEL).first
             slice_el = scene.locator(self.SLICE_SEL).first
@@ -301,10 +298,27 @@ class EMSliderHandler(BaseChallengeHandler):
         log.warning("东方财富滑块多次尝试仍未通过")
         return False
 
+    @staticmethod
+    def _eval_scene(scene, script: str, arg=None):
+        """在验证码所在文档执行 JS（主页面 Page 或 iframe FrameLocator 均适用）。"""
+        wrapped = f"(el, arg) => ({script})(arg)"
+        return scene.locator("html").evaluate(wrapped, arg)
+
+    def _inject_clean_css(self, scene) -> None:
+        """向验证码所在文档注入清洗样式（主页面或 iframe 内均生效）。"""
+        try:
+            self._eval_scene(scene, """(css) => {
+                let s = document.getElementById('__em_clean_css');
+                if (!s) { s = document.createElement('style'); s.id = '__em_clean_css'; document.head.appendChild(s); }
+                s.textContent = css;
+            }""", CLEAN_CSS)
+        except Exception:  # noqa: BLE001
+            pass
+
     # ---------- 遮挡弹窗 / 激活 / 刷新 ----------
     def _scan_tip_hits(self, scene, words) -> list[dict]:
         try:
-            hits = scene.evaluate(
+            hits = self._eval_scene(scene, 
                 """(words)=>{
                     const out=[];
                     document.querySelectorAll('[class*=em_]').forEach(e=>{
@@ -415,7 +429,7 @@ class EMSliderHandler(BaseChallengeHandler):
         结束后恢复拼图块可见，保证后续拖动与页面判定正常。
         """
         try:
-            scene.evaluate(
+            self._eval_scene(scene, 
                 """(sels) => {
                     document.querySelectorAll(sels.slice).forEach(e=>e.style.visibility='hidden');
                     document.querySelectorAll(sels.gap).forEach(e=>e.style.visibility='hidden');
@@ -426,7 +440,7 @@ class EMSliderHandler(BaseChallengeHandler):
             self.page.wait_for_timeout(200)
             full = box.screenshot(scale="css")
 
-            scene.evaluate(
+            self._eval_scene(scene, 
                 """(sels) => {
                     document.querySelectorAll(sels.full).forEach(e=>e.style.visibility='hidden');
                     document.querySelectorAll(sels.gap).forEach(e=>e.style.visibility='visible');
@@ -436,7 +450,7 @@ class EMSliderHandler(BaseChallengeHandler):
             self.page.wait_for_timeout(200)
             gap = box.screenshot(scale="css")
 
-            scene.evaluate(
+            self._eval_scene(scene, 
                 """(s) => document.querySelectorAll(s).forEach(e=>e.style.visibility='visible')""",
                 self.SLICE_SEL,
             )
@@ -452,7 +466,7 @@ class EMSliderHandler(BaseChallengeHandler):
         缺口（em_cut_bg）也看不到拼图块（em_slice，被完整图遮挡）。
         """
         try:
-            scene.evaluate(
+            self._eval_scene(scene, 
                 """(sels) => {
                     document.querySelectorAll(sels.full).forEach(e => e.style.visibility = 'hidden');
                     document.querySelectorAll(sels.gap).forEach(e => e.style.visibility = 'visible');
@@ -467,7 +481,7 @@ class EMSliderHandler(BaseChallengeHandler):
     def _restore_layers(self, scene) -> None:
         """恢复验证码图层初始可见性（完整图盖回上层），避免影响后续拖动判定。"""
         try:
-            scene.evaluate(
+            self._eval_scene(scene, 
                 """(sels) => {
                     document.querySelectorAll(sels.full).forEach(e => e.style.visibility = 'visible');
                     document.querySelectorAll(sels.gap).forEach(e => e.style.visibility = 'visible');
