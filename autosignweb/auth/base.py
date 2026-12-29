@@ -146,8 +146,11 @@ class BaseLogin(ABC):
                     # 复选框/标签：未选中时才点击，避免误取消
                     checked = self._is_checked(loc)
                     if not checked:
-                        loc.click(timeout=5000)
-                        log.info("已勾选：%s", act.selector)
+                        if not self._click_check_and_verify(loc, act.selector):
+                            if act.optional:
+                                log.warning("可选勾选动作未生效：%s", act.selector)
+                            else:
+                                log.error("勾选动作未生效：%s", act.selector)
                     else:
                         log.info("已处于勾选状态，跳过：%s", act.selector)
                 else:
@@ -158,6 +161,27 @@ class BaseLogin(ABC):
                     log.warning("可选前置动作失败 %s：%s", act.selector, exc)
                 else:
                     log.error("前置动作失败 %s：%s", act.selector, exc)
+
+    def _click_check_and_verify(self, loc, selector: str, retries: int = 2) -> bool:
+        """点击勾选控件并在点击后复查状态，避免“日志显示成功但实际未勾选”。"""
+        for attempt in range(1, max(1, retries) + 1):
+            try:
+                loc.click(timeout=5000)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("勾选点击失败（第 %d/%d 次）%s：%s", attempt, retries, selector, exc)
+                return False
+            # 部分站点为异步渲染/校验，短轮询确认状态真正变为已勾选
+            for _ in range(4):
+                try:
+                    self.page.wait_for_timeout(300)
+                    if self._is_checked(loc):
+                        log.info("已勾选并确认：%s", selector)
+                        return True
+                except Exception:  # noqa: BLE001
+                    pass
+            log.warning("点击后仍未检测到勾选状态（第 %d/%d 次）：%s",
+                        attempt, retries, selector)
+        return False
 
     def _is_checked(self, loc) -> bool:
         """判断复选框/自定义勾选控件是否已选中。
@@ -206,6 +230,11 @@ class BaseLogin(ABC):
                         'svg path, svg circle, svg rect, svg polyline, svg polygon, svg line'
                     );
                     for (const g of graphics) {
+                        const fillAttr = String(g.getAttribute('fill') || '').toLowerCase();
+                        const strokeAttr = String(g.getAttribute('stroke') || '').toLowerCase();
+                        if (fillAttr.includes('url(') || strokeAttr.includes('url(')) {
+                            return true;
+                        }
                         const cs = getComputedStyle(g);
                         const fill = String(cs.fill || '').toLowerCase();
                         const stroke = String(cs.stroke || '').toLowerCase();
@@ -241,6 +270,14 @@ class BaseLogin(ABC):
                 pass
         # 每次切换登录模式后都重新判断勾选/按钮状态并执行公共前置动作
         self._run_pre_actions(self.config.pre_actions)
+        # 切换模式后部分站点会更晚才重置勾选/协议状态；对公共 check 动作再复查一遍
+        check_actions = [a for a in self.config.pre_actions if a.action == "check"]
+        if acts and check_actions:
+            try:
+                self.page.wait_for_timeout(350)
+            except Exception:  # noqa: BLE001
+                pass
+            self._run_pre_actions(check_actions)
 
     def _fill_fields(self) -> None:
         for field in self.config.fields:
