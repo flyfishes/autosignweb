@@ -7,14 +7,35 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from pydantic import BaseModel, Field
 
 from .models import TaskConfig
 
 # 项目根目录：autosignweb/core/config.py -> 上三级
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+# 记录启动时真实 shell/进程环境变量；其余变量支持读取最新 .env，便于隧道脚本热更新地址
+_INITIAL_SHELL_ENV = dict(os.environ)
 load_dotenv(PROJECT_ROOT / ".env")
+
+_DOTENV_CACHE: dict[str, Any] = {"mtime": None, "values": {}}
+
+
+def _read_dotenv_fresh() -> dict[str, str]:
+    path = PROJECT_ROOT / ".env"
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        mtime = None
+    if _DOTENV_CACHE["mtime"] != mtime:
+        values: dict[str, str] = {}
+        if mtime is not None:
+            values = {k: v for k, v in dotenv_values(path).items() if v is not None}
+        _DOTENV_CACHE.update({"mtime": mtime, "values": values})
+    return dict(_DOTENV_CACHE["values"])
+
+
+_DOTENV_AT_IMPORT = _read_dotenv_fresh()
 
 
 class BrowserSettings(BaseModel):
@@ -70,7 +91,23 @@ def resolve_path(p: str) -> Path:
 
 
 def env(name: str, default: str = "") -> str:
-    return os.getenv(name, default)
+    # 1) 启动前由 shell/父进程注入的环境变量最优先
+    if name in _INITIAL_SHELL_ENV:
+        return os.getenv(name, default)
+    current = os.getenv(name)
+    import_value = _DOTENV_AT_IMPORT.get(name)
+    # 2) 运行期通过 os.environ 修改（例如工具 --local / --base）优先于 .env 文件
+    if current is not None and (import_value is None or current != import_value):
+        return current
+    # 3) 否则读取 .env 最新值（隧道脚本更新地址后无需重启服务）
+    fresh = _read_dotenv_fresh()
+    if name in fresh:
+        return fresh[name]
+    if current is not None and import_value is not None and current == import_value:
+        return default
+    if current is not None:
+        return current
+    return default
 
 
 @lru_cache(maxsize=1)

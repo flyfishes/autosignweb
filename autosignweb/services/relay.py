@@ -294,7 +294,7 @@ def get_hub() -> RelayHub | RemoteRelayHub:
 
 
 _BASE_TTL_SECONDS = 300.0
-_BASE_CACHE: dict[str, Any] = {"ts": 0.0, "base": "", "results": []}
+_BASE_CACHE: dict[str, Any] = {"ts": 0.0, "base": "", "results": [], "candidates": []}
 
 
 def relay_base_candidates() -> list[str]:
@@ -386,15 +386,24 @@ def select_public_base_url(
 ) -> str:
     """选最快可达的公网基地址作为默认；全部不可达时回退到首个候选，未配置则用本机地址。"""
     now = time.time()
-    cached = bool(_BASE_CACHE["base"]) and (now - float(_BASE_CACHE["ts"]) < _BASE_TTL_SECONDS)
-    if not force and results is None and cached:
+    current_candidates = relay_base_candidates()
+    cached = (
+        not force
+        and results is None
+        and bool(_BASE_CACHE["base"])
+        and (now - float(_BASE_CACHE["ts"]) < _BASE_TTL_SECONDS)
+        and current_candidates == _BASE_CACHE.get("candidates", [])
+    )
+    if cached:
         return str(_BASE_CACHE["base"])
 
     if results is None:
-        candidates = relay_base_candidates()
+        candidates = current_candidates
         if not candidates:
             base = _local_base_url()
-            _BASE_CACHE.update({"ts": now, "base": base, "results": []})
+            _BASE_CACHE.update(
+                {"ts": now, "base": base, "results": [], "candidates": candidates}
+            )
             return base
         results = speed_test_bases(candidates)
 
@@ -403,9 +412,12 @@ def select_public_base_url(
         base = ok_results[0]["base"]
     elif results:
         base = results[0]["base"]
+        log.warning("公网中转地址均不可达，仍使用候选地址 %s（请检查 Web 服务与隧道进程）", base)
     else:
         base = _local_base_url()
-    _BASE_CACHE.update({"ts": now, "base": base, "results": results})
+    _BASE_CACHE.update(
+        {"ts": now, "base": base, "results": results, "candidates": current_candidates}
+    )
     return base
 
 

@@ -109,8 +109,14 @@ tools\cloudflared.exe tunnel --no-autoupdate --url http://127.0.0.1:8000
 ```bash
 bash start_tunnel_lhr.sh
 ```
-脚本会自动重连，公网地址写入 `logs/localhost_run_full.log`（用 `grep https:// ... | tail -1` 查看）。
+脚本会自动重连，公网地址写入 `logs/localhost_run_full.log`（用 `grep https:// ... | tail -1` 查看），
+并自动把新地址写入 `.env` 的 `RELAY_PUBLIC_BASE_URLS`；主服务会动态读取最新 `.env`，候选地址变化时自动重新测速。
 免费层有带宽限速，频繁访问会临时断连，脚本会自动恢复。**适合低频人工验证场景**。
+
+> 公网链接返回 **502** 通常不是中转接口错误，而是 localhost.run 隧道未连上本地 `127.0.0.1:8000`：
+> 1) 确认主服务已启动且 `http://127.0.0.1:8000/api/health` 返回 200；
+> 2) 确认隧道脚本仍在运行、隧道地址与 `.env` 中的 `RELAY_PUBLIC_BASE_URLS` 一致；
+> 3) localhost.run 重连后会更换公网域名，旧链接会失效，应使用最新通知中的链接。
 
 ### 方案 C：pinggy 自动重连 + 自动同步 .env（解决免费隧道 60 分钟过期）
 
