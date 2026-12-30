@@ -175,7 +175,19 @@ def _remember(base: str, kind: str) -> str:
         try:
             from .notify import notify_relay_ready
 
-            notify_relay_ready(base_url=base, relay_type=kind)
+            results = notify_relay_ready(base_url=base, relay_type=kind)
+            if not results:
+                log.warning("人工验证中转站地址未推送：通知未配置/未启用或没有可用通道")
+            else:
+                for result in results:
+                    if result.ok:
+                        log.info("人工验证中转站地址已推送（%s）", result.provider)
+                    else:
+                        log.warning(
+                            "人工验证中转站地址推送失败（%s）：%s",
+                            result.provider,
+                            result.error or "unknown",
+                        )
         except Exception as exc:  # noqa: BLE001
             log.warning("推送中转站地址失败：%s", exc)
     log.info("人工验证中转站已就绪：%s（%s）", base, TYPE_LABELS.get(kind, kind))

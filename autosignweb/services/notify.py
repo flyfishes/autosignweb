@@ -427,6 +427,9 @@ class NotificationManager:
                 cfg = cls._env_fallback_config()
         else:
             cfg = cls._env_fallback_config()
+        # relay.ready 用于推送人工验证中转地址，即使用户沿用旧 events 配置也自动补上
+        if cfg.events and EVENT_RELAY_READY not in cfg.events:
+            cfg.events.append(EVENT_RELAY_READY)
         return cls(cfg)
 
     @staticmethod
