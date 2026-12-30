@@ -7,11 +7,18 @@
 cd "$(dirname "$0")" || exit 1
 mkdir -p logs
 
-PY=""
-if command -v python >/dev/null 2>&1; then
-    PY="python"
+# 自动选择 Python 环境：项目 .venv -> uv -> 系统 python/python3
+PY_CMD=()
+if [ -f ".venv/Scripts/python.exe" ]; then
+    PY_CMD=(".venv/Scripts/python.exe")
+elif [ -x ".venv/bin/python" ]; then
+    PY_CMD=(".venv/bin/python")
+elif command -v uv >/dev/null 2>&1; then
+    PY_CMD=(uv run python)
+elif command -v python >/dev/null 2>&1; then
+    PY_CMD=(python)
 elif command -v python3 >/dev/null 2>&1; then
-    PY="python3"
+    PY_CMD=(python3)
 fi
 
 SSHPID=""
@@ -26,13 +33,18 @@ trap cleanup INT TERM
 
 echo "启动 localhost.run 自动重连隧道（目标 127.0.0.1:8000）..."
 echo "公网地址写入 logs/localhost_run_full.log，并自动同步到 .env"
+if [ ${#PY_CMD[@]} -gt 0 ]; then
+    echo "[INFO] Python 命令：${PY_CMD[*]}"
+else
+    echo "[WARN] 未找到 Python/uv，.env 将无法自动更新"
+fi
 echo "按 Ctrl+C 停止"
 
 while true; do
     if command -v curl >/dev/null 2>&1; then
         CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8000/api/health || true)
         if [ "$CODE" != "200" ]; then
-            echo "[WARN] 本地 127.0.0.1:8000 未正常响应（HTTP ${CODE:-000}），请确认已启动：python -m autosignweb.main"
+            echo "[WARN] 本地 127.0.0.1:8000 未正常响应（HTTP ${CODE:-000}），请确认已启动主服务（python -m autosignweb.main 或 uv run python -m autosignweb.main）"
         fi
     fi
 
@@ -60,8 +72,8 @@ while true; do
 
     if [ -n "$URLS" ]; then
         echo "[$(date '+%H:%M:%S')] 隧道地址：$URLS"
-        if [ -n "$PY" ]; then
-            "$PY" - "$URLS" <<'PYEOF'
+        if [ ${#PY_CMD[@]} -gt 0 ]; then
+            "${PY_CMD[@]}" - "$URLS" <<'PYEOF'
 import re
 import sys
 from pathlib import Path
@@ -80,7 +92,7 @@ p.write_text(text, encoding="utf-8")
 print("已同步 .env ->", line)
 PYEOF
         else
-            echo "[WARN] 未找到 python，请手动将以下配置写入 .env："
+            echo "[WARN] 未找到 Python/uv，请手动将以下配置写入 .env："
             echo "RELAY_PUBLIC_BASE_URLS=$URLS"
         fi
     else

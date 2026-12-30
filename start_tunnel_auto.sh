@@ -11,7 +11,25 @@ set -u
 cd "$(dirname "$0")" || exit 1
 mkdir -p logs
 
-PY="C:/Users/Nemoo/.workbuddy/binaries/python/envs/default/Scripts/python.exe"
+# 自动选择 Python 环境：项目 .venv -> uv -> 系统 python/python3
+PY_CMD=()
+if [ -f ".venv/Scripts/python.exe" ]; then
+    PY_CMD=(".venv/Scripts/python.exe")
+elif [ -x ".venv/bin/python" ]; then
+    PY_CMD=(".venv/bin/python")
+elif command -v uv >/dev/null 2>&1; then
+    PY_CMD=(uv run python)
+elif command -v python >/dev/null 2>&1; then
+    PY_CMD=(python)
+elif command -v python3 >/dev/null 2>&1; then
+    PY_CMD=(python3)
+fi
+
+if [ ${#PY_CMD[@]} -gt 0 ]; then
+    echo "[INFO] Python 命令：${PY_CMD[*]}"
+else
+    echo "[WARN] 未找到 Python/uv"
+fi
 
 while true; do
     echo "[$(date '+%H:%M:%S')] 建立 pinggy 隧道（-> 127.0.0.1:8000）..."
@@ -31,21 +49,29 @@ while true; do
     done
 
     if [ -n "$URLS" ]; then
-        "$PY" - "$URLS" <<'PYEOF'
+        if [ ${#PY_CMD[@]} -gt 0 ]; then
+            "${PY_CMD[@]}" - "$URLS" <<'PYEOF'
 import re
 import sys
 from pathlib import Path
 
 line = "RELAY_PUBLIC_BASE_URLS=" + sys.argv[1]
 p = Path(".env")
-text = p.read_text(encoding="utf-8")
+text = p.read_text(encoding="utf-8") if p.exists() else ""
 if re.search(r"^RELAY_PUBLIC_BASE_URLS=.*$", text, re.M):
     text = re.sub(r"^RELAY_PUBLIC_BASE_URLS=.*$", line, text, flags=re.M)
 else:
-    text = text.rstrip() + "\n" + line + "\n"
+    text = text.rstrip()
+    if text:
+        text += "\n"
+    text += line + "\n"
 p.write_text(text, encoding="utf-8")
 print("已同步 .env ->", line)
 PYEOF
+        else
+            echo "[WARN] 未找到 Python/uv，无法自动更新 .env，请手动写入："
+            echo "RELAY_PUBLIC_BASE_URLS=$URLS"
+        fi
         echo "[$(date '+%H:%M:%S')] 隧道地址：$URLS"
     else
         echo "[$(date '+%H:%M:%S')] 未获取到地址，日志尾部："

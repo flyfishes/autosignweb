@@ -7,10 +7,19 @@ echo   自动签到系统 - 中转站启动脚本
 echo ============================================
 echo.
 
-set PY=C:\Users\Nemoo\.workbuddy\binaries\python\envs\default\Scripts\python.exe
+if not exist "logs" mkdir "logs"
+
+set "PY_CMD="
+if exist ".venv\Scripts\python.exe" set "PY_CMD=.venv\Scripts\python.exe"
+if not defined PY_CMD (
+    where uv >nul 2>nul
+    if not errorlevel 1 set "PY_CMD=uv run python"
+)
+if not defined PY_CMD set "PY_CMD=python"
+echo [INFO] Python 命令：%PY_CMD%
 
 echo [1/2] 启动 Web 服务 (端口 8000)...
-start "autosign-server" cmd /c ""%PY%" -m autosignweb.main > logs\server.log 2>&1"
+start "autosign-server" cmd /c "%PY_CMD% -m autosignweb.main > logs\server.log 2>&1"
 timeout /t 4 >nul
 
 echo [2/2] 启动 cloudflared 公网隧道...
