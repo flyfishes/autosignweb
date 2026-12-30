@@ -153,11 +153,18 @@ def _probe(base: str, timeout: float = 3.0) -> dict:
         return {"base": base, "ok": False, "ms": 0.0, "error": type(exc).__name__}
 
 
-def _try_urls(urls: list[str], timeout: float = 3.0) -> str:
+def _try_urls(urls: list[str], timeout: float = 3.0, *, label: str = "中转") -> str:
     for url in urls:
         result = _probe(url, timeout=timeout)
         if result.get("ok"):
+            log.info("%s地址有效：%s", label, url)
             return url
+        log.warning(
+            "%s地址不可用：%s（%s）",
+            label,
+            url,
+            result.get("error") or "unreachable",
+        )
     return ""
 
 
@@ -577,6 +584,14 @@ def ensure_relay_base(force: bool = False) -> str:
 
         fixed, temp, local = _collect_urls()
         order = _priority_order()
+        if force or not _SELECTED_BASE:
+            log.info(
+                "人工验证中转优先级=%s | 固定公网=%s | 临时公网=%s | 本机=%s",
+                order,
+                fixed or "[]",
+                temp or "[]",
+                local or "[]",
+            )
 
         # 主服务启动早期：固定/临时公网健康检查实际会打到本机服务，先等本地监听就绪
         if relay_mod.is_service_process() and any(k in ("fixed", "temp") for k in order):
@@ -584,21 +599,25 @@ def ensure_relay_base(force: bool = False) -> str:
 
         for kind in order:
             if kind == "fixed":
-                base = _try_urls(fixed, timeout=3.0)
+                base = _try_urls(fixed, timeout=3.0, label="固定公网")
                 if base:
                     return _remember(base, "fixed")
                 log.info("固定公网中转不可用，尝试降级")
             elif kind == "temp":
-                base = _try_urls(temp, timeout=3.0)
+                base = _try_urls(temp, timeout=3.0, label="临时公网")
                 if base:
                     return _remember(base, "temp")
                 if _env_bool("RELAY_TEMP_AUTOSTART", True):
+                    if temp:
+                        log.warning("临时公网已配置地址全部不可用，准备自动启动新隧道")
+                    else:
+                        log.info("未配置临时公网地址，准备自动启动新隧道")
                     base = _start_temp_tunnel(local)
                     if base:
                         return _remember(base, "temp")
                 log.warning("临时公网中转不可用，尝试降级")
             elif kind == "local":
-                base = _try_urls(local, timeout=2.0)
+                base = _try_urls(local, timeout=2.0, label="本机中转")
                 if base:
                     return _remember(base, "local")
                 if relay_mod.is_service_process():
@@ -616,7 +635,11 @@ def ensure_relay_base(force: bool = False) -> str:
                                 for k, urls in (("fixed", fixed2), ("temp", temp2)):
                                     if k not in order:
                                         continue
-                                    found = _try_urls(urls, timeout=1.5)
+                                    found = _try_urls(
+                                        urls,
+                                        timeout=1.5,
+                                        label=("固定公网" if k == "fixed" else "临时公网"),
+                                    )
                                     if found:
                                         return _remember(found, k)
                                 time.sleep(1.0)
