@@ -437,23 +437,57 @@ def _build_temp_tunnel_command(provider: str, local_urls: list[str]) -> tuple[bo
         "-T",
         "-o", "StrictHostKeyChecking=no",
         "-o", f"UserKnownHostsFile={os.devnull}",
-        "-o", "BatchMode=yes",
-        "-o", "PreferredAuthentications=none",
         "-o", "ConnectTimeout=10",
         "-o", "ServerAliveInterval=30",
         "-o", "ServerAliveCountMax=3",
         "-o", "ExitOnForwardFailure=yes",
     ]
     if provider == "localhost.run":
-        args = base_ssh + ["-R", f"80:{target}", "nokey@localhost.run"]
+        args = base_ssh + [
+            "-o", "BatchMode=yes",
+            "-o", "PreferredAuthentications=none",
+            "-R", f"80:{target}",
+            "nokey@localhost.run",
+        ]
         log.info("启动临时公网隧道（localhost.run）：%s", " ".join(args))
         return False, args
     if provider == "pinggy":
-        args = base_ssh + ["-p", "443", "-R", f"0:{target}", "free.pinggy.io"]
+        args = base_ssh + [
+            # Pinggy 免费隧道可能需要直接回车作为空密码，由 SSH_ASKPASS 自动提供空密码
+            "-o", "PubkeyAuthentication=no",
+            "-o", "NumberOfPasswordPrompts=1",
+            "-p", "443",
+            "-R", f"0:{target}",
+            "free.pinggy.io",
+        ]
         log.info("启动临时公网隧道（pinggy）：%s", " ".join(args))
         return False, args
     log.warning("未知的临时公网提供方：%s", provider)
     return None
+
+
+def _pinggy_env() -> dict[str, str]:
+    """为 Pinggy 的“空密码回车”提示提供自动应答（POSIX/Windows 均生成辅助脚本）。"""
+    env_vars = os.environ.copy()
+    logs_dir = PROJECT_ROOT / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        helper = logs_dir / "relay_ssh_askpass.bat"
+        if not helper.exists():
+            helper.write_text("@echo off\r\necho.\r\n", encoding="ascii")
+    else:
+        helper = logs_dir / "relay_ssh_askpass.sh"
+        if not helper.exists() or not os.access(helper, os.X_OK):
+            helper.write_text("#!/bin/sh\nprintf '\\n'\n", encoding="utf-8")
+            try:
+                os.chmod(helper, 0o700)
+            except Exception:  # noqa: BLE001
+                pass
+    env_vars["SSH_ASKPASS"] = str(helper)
+    env_vars["SSH_ASKPASS_REQUIRE"] = "force"
+    if not env_vars.get("DISPLAY"):
+        env_vars["DISPLAY"] = ":0"
+    return env_vars
 
 
 def _start_temp_tunnel_provider(provider: str, local_urls: list[str]) -> str:
@@ -474,6 +508,8 @@ def _start_temp_tunnel_provider(provider: str, local_urls: list[str]) -> str:
             "errors": "replace",
             "bufsize": 1,
         }
+        if provider == "pinggy":
+            popen_kwargs["env"] = _pinggy_env()
         if use_shell:
             proc = subprocess.Popen(
                 str(command_or_args),

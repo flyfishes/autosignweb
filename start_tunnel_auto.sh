@@ -11,6 +11,11 @@ set -u
 cd "$(dirname "$0")" || exit 1
 mkdir -p logs
 
+# Pinggy 可能需要空密码回车，使用 SSH_ASKPASS 自动应答
+ASKPASS="$PWD/logs/relay_ssh_askpass.sh"
+printf '#!/bin/sh\necho\n' > "$ASKPASS"
+chmod 700 "$ASKPASS" 2>/dev/null || true
+
 # 自动选择 Python 环境：项目 .venv -> uv -> 系统 python/python3
 PY_CMD=()
 if [ -f ".venv/Scripts/python.exe" ]; then
@@ -34,10 +39,12 @@ fi
 while true; do
     echo "[$(date '+%H:%M:%S')] 建立 pinggy 隧道（-> 127.0.0.1:8000）..."
     : > logs/pinggy_auto.log
-    ssh -T -p 443 -R0:127.0.0.1:8000 \
+    DISPLAY=:0 SSH_ASKPASS="$ASKPASS" SSH_ASKPASS_REQUIRE=force \
+        ssh -T -p 443 -R0:127.0.0.1:8000 \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
         -o ConnectTimeout=10 -o ExitOnForwardFailure=yes \
+        -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 \
         free.pinggy.io > logs/pinggy_auto.log 2>&1 < /dev/null &
     SSHPID=$!
 
