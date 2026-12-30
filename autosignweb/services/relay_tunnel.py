@@ -393,6 +393,7 @@ def _start_temp_tunnel(local_urls: list[str]) -> str:
                 command,
                 shell=True,
                 cwd=str(PROJECT_ROOT),
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -408,10 +409,14 @@ def _start_temp_tunnel(local_urls: list[str]) -> str:
             target = _local_forward_target(local_urls)
             args = [
                 ssh,
+                # 后台隧道强制非交互模式：否则主服务从终端启动时 ssh 会分配伪终端，
+                # localhost.run 进入全屏交互界面，公网地址不按行输出导致一直解析不到
+                "-T",
                 "-o", "StrictHostKeyChecking=no",
                 "-o", f"UserKnownHostsFile={os.devnull}",
                 "-o", "BatchMode=yes",
                 "-o", "PreferredAuthentications=none",
+                "-o", "ConnectTimeout=10",
                 "-o", "ServerAliveInterval=30",
                 "-o", "ServerAliveCountMax=3",
                 "-o", "ExitOnForwardFailure=yes",
@@ -422,6 +427,7 @@ def _start_temp_tunnel(local_urls: list[str]) -> str:
             proc = subprocess.Popen(
                 args,
                 cwd=str(PROJECT_ROOT),
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
