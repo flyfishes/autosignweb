@@ -4,7 +4,7 @@
 # 用法（需保持窗口/后台常驻）：
 #   bash start_tunnel_auto.sh
 #
-# 每次重连会拿到新的公网地址，脚本自动写入 .env 的 RELAY_PUBLIC_BASE_URLS，
+# 每次重连会拿到新的公网地址，脚本自动写入 .env 的 RELAY_TEMP_PUBLIC_URLS，
 # 通知/中转链接会用测速选出的最快可达地址（_BASE_CACHE 有 5 分钟缓存，
 # 最多 5 分钟后自动切到新地址；必要时重启服务可立即刷新）。
 set -u
@@ -55,11 +55,11 @@ import re
 import sys
 from pathlib import Path
 
-line = "RELAY_PUBLIC_BASE_URLS=" + sys.argv[1]
+line = "RELAY_TEMP_PUBLIC_URLS=" + sys.argv[1]
 p = Path(".env")
 text = p.read_text(encoding="utf-8") if p.exists() else ""
-if re.search(r"^RELAY_PUBLIC_BASE_URLS=.*$", text, re.M):
-    text = re.sub(r"^RELAY_PUBLIC_BASE_URLS=.*$", line, text, flags=re.M)
+if re.search(r"^RELAY_TEMP_PUBLIC_URLS=.*$", text, re.M):
+    text = re.sub(r"^RELAY_TEMP_PUBLIC_URLS=.*$", line, text, flags=re.M)
 else:
     text = text.rstrip()
     if text:
@@ -70,7 +70,7 @@ print("已同步 .env ->", line)
 PYEOF
         else
             echo "[WARN] 未找到 Python/uv，无法自动更新 .env，请手动写入："
-            echo "RELAY_PUBLIC_BASE_URLS=$URLS"
+            echo "RELAY_TEMP_PUBLIC_URLS=$URLS"
         fi
         echo "[$(date '+%H:%M:%S')] 隧道地址：$URLS"
     else

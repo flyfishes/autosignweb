@@ -49,14 +49,16 @@ def main() -> int:
     ap.add_argument("--local", action="store_true",
                     help="强制使用本机中转地址 http://127.0.0.1:8000（隧道过期时用）")
     ap.add_argument("--base", default="",
-                    help="强制指定中转站基地址，覆盖 .env 的 RELAY_PUBLIC_BASE_URLS")
+                    help="强制指定固定中转站基地址，覆盖 .env 的 RELAY_* 中转配置")
     args = ap.parse_args()
 
-    # 覆盖中转基地址（relay.env() 直接读 os.getenv，故此处设置即可生效）
+    # 覆盖中转配置（config.env 会优先读取运行期 os.environ 覆盖值）
     if args.local:
-        os.environ["RELAY_PUBLIC_BASE_URLS"] = "http://127.0.0.1:8000"
+        os.environ["RELAY_TUNNEL_PRIORITY"] = "local"
+        os.environ["RELAY_LOCAL_BASE_URL"] = "http://127.0.0.1:8000"
     elif args.base.strip():
-        os.environ["RELAY_PUBLIC_BASE_URLS"] = args.base.strip().rstrip("/")
+        os.environ["RELAY_TUNNEL_PRIORITY"] = "fixed"
+        os.environ["RELAY_FIXED_PUBLIC_URLS"] = args.base.strip().rstrip("/")
 
     base = public_base_url()
     probe = probe_relay_base(base, timeout=3)
@@ -65,7 +67,7 @@ def main() -> int:
     if not probe["ok"]:
         print("[WARN] 中转页当前不可访问，请先启动服务：python -m autosignweb.main", flush=True)
         if not args.local:
-            print("[WARN] 公网场景请确认隧道有效并更新 .env 的 RELAY_PUBLIC_BASE_URLS；"
+            print("[WARN] 公网场景请确认隧道有效并更新 .env 的 RELAY_TEMP_PUBLIC_URLS；"
                   "本机测试可加 --local", flush=True)
     print(f"[INFO] URL={args.url} headless={args.headless} timeout={args.timeout}s "
           f"attempts={args.attempts} step={args.step}px", flush=True)

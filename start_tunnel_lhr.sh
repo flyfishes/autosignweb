@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # localhost.run 自动重连隧道（cloudflared 429 时的可靠替代）
 # 用法：bash start_tunnel_lhr.sh
-# 隧道 URL 会输出到 logs/localhost_run_full.log，并自动写入 .env 的 RELAY_PUBLIC_BASE_URLS；
+# 隧道 URL 会输出到 logs/localhost_run_full.log，并自动写入 .env 的 RELAY_TEMP_PUBLIC_URLS；
 # 主服务会动态读取 .env 的最新隧道地址，无需重启服务（候选地址变化时自动重新测速）。
 
 cd "$(dirname "$0")" || exit 1
@@ -78,11 +78,11 @@ import re
 import sys
 from pathlib import Path
 
-line = "RELAY_PUBLIC_BASE_URLS=" + sys.argv[1]
+line = "RELAY_TEMP_PUBLIC_URLS=" + sys.argv[1]
 p = Path(".env")
 text = p.read_text(encoding="utf-8") if p.exists() else ""
-if re.search(r"^RELAY_PUBLIC_BASE_URLS=.*$", text, re.M):
-    text = re.sub(r"^RELAY_PUBLIC_BASE_URLS=.*$", line, text, flags=re.M)
+if re.search(r"^RELAY_TEMP_PUBLIC_URLS=.*$", text, re.M):
+    text = re.sub(r"^RELAY_TEMP_PUBLIC_URLS=.*$", line, text, flags=re.M)
 else:
     text = text.rstrip()
     if text:
@@ -93,7 +93,7 @@ print("已同步 .env ->", line)
 PYEOF
         else
             echo "[WARN] 未找到 Python/uv，请手动将以下配置写入 .env："
-            echo "RELAY_PUBLIC_BASE_URLS=$URLS"
+            echo "RELAY_TEMP_PUBLIC_URLS=$URLS"
         fi
     else
         echo "[WARN] 未解析到公网地址，日志尾部："

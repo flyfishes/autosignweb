@@ -132,7 +132,6 @@ RELAY_LOCAL_START_COMMAND=
 - 成功选定后通过通知模块推送 `relay.ready` 事件（**webhook 地址推送**），同一地址每次进程只推送一次；
 - 主服务退出或独立进程退出时自动清理由其启动的临时隧道/本机主服务子进程（外部手工启动的隧道不会被误杀）。
 
-旧变量 `RELAY_PUBLIC_BASE_URLS` / `RELAY_PUBLIC_BASE_URL` 仍然兼容，会按域名自动归类到固定/临时/本机级别。
 
 ### 方案 A：cloudflared（首选，但数据中心 IP 可能被 429 限流）
 
@@ -148,7 +147,7 @@ tools\cloudflared.exe tunnel --no-autoupdate --url http://127.0.0.1:8000
 bash start_tunnel_lhr.sh
 ```
 脚本会自动重连，公网地址写入 `logs/localhost_run_full.log`（用 `grep https:// ... | tail -1` 查看），
-并自动把新地址写入 `.env` 的 `RELAY_PUBLIC_BASE_URLS`；主服务会动态读取最新 `.env`，候选地址变化时自动重新测速。
+并自动把新地址写入 `.env` 的 `RELAY_TEMP_PUBLIC_URLS`；主服务会动态读取最新 `.env`，候选地址变化时自动重新测速。
 免费层有带宽限速，频繁访问会临时断连，脚本会自动恢复。**适合低频人工验证场景**。
 
 `start_tunnel_lhr.sh`、`start_tunnel_auto.sh`、`start_tunnel.bat` 都会自动探测 Python 环境，
@@ -156,7 +155,7 @@ bash start_tunnel_lhr.sh
 
 > 公网链接返回 **502** 通常不是中转接口错误，而是 localhost.run 隧道未连上本地 `127.0.0.1:8000`：
 > 1) 确认主服务已启动且 `http://127.0.0.1:8000/api/health` 返回 200；
-> 2) 确认隧道脚本仍在运行、隧道地址与 `.env` 中的 `RELAY_PUBLIC_BASE_URLS` 一致；
+> 2) 确认隧道脚本仍在运行、隧道地址与 `.env` 中的 `RELAY_TEMP_PUBLIC_URLS` 一致；
 > 3) localhost.run 重连后会更换公网域名，旧链接会失效，应使用最新通知中的链接。
 >
 > 如检测到临时隧道/公网中转地址不可达，生成人工验证链接时会在日志中给出警告，
@@ -169,9 +168,9 @@ bash start_tunnel_lhr.sh
 bash start_tunnel_auto.sh
 ```
 脚本保持常驻：pinggy 免费隧道每 60 分钟断开时自动重连，解析新地址并写回 `.env` 的
-`RELAY_PUBLIC_BASE_URLS`（逗号分隔的候选列表）。`relay.py` 会对候选地址并发测速
-（`GET /api/health`，pinggy 请求带 `X-Pinggy-No-Screen-Cookie: true` 跳过警示页），
-优先选最快可达者，结果缓存 5 分钟，所以隧道换代后无需立刻重启服务。
+`RELAY_TEMP_PUBLIC_URLS`（逗号分隔的候选列表）。中转管理器会按优先级检查
+`GET /api/health`（pinggy 请求带 `X-Pinggy-No-Screen-Cookie: true` 跳过警示页），
+并自动识别新地址、降级或启动隧道。
 
 ### 稳定方案（生产推荐）
 
@@ -181,8 +180,8 @@ bash start_tunnel_auto.sh
 
 ### 使用方式
 
-把隧道公网地址填入 `.env` 的 `RELAY_PUBLIC_BASE_URLS`（支持逗号/空格分隔多个候选；
-兼容旧的单值 `RELAY_PUBLIC_BASE_URL`）。任务需要人工验证时，系统会生成短链接
+把固定公网或已知临时隧道地址填入 `.env` 的 `RELAY_FIXED_PUBLIC_URLS` / `RELAY_TEMP_PUBLIC_URLS`
+（支持逗号/空格分隔多个候选），或让程序按优先级自动启动临时隧道。任务需要人工验证时，系统会生成短链接
 `https://<公网地址>/relay/r/<task_id>/<token>`（task_id 为本次人工验证的任务标识，token 放在路径里，避免查询串被聊天工具截断），
 通过 webhook 推送。人工打开链接、查看截图、提交结果即可。
 

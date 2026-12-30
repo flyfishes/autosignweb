@@ -96,10 +96,6 @@ def _env_urls(name: str) -> list[str]:
     return _split_urls(env(name, ""))
 
 
-def _legacy_urls() -> list[str]:
-    return _split_urls(" ".join([env("RELAY_PUBLIC_BASE_URLS", ""), env("RELAY_PUBLIC_BASE_URL", "")]))
-
-
 def _is_local_url(url: str) -> bool:
     host = (urlsplit(url or "").hostname or "").lower()
     return host in {"127.0.0.1", "localhost", "::1", "0.0.0.0"} or host.startswith("127.")
@@ -135,13 +131,6 @@ def _collect_urls() -> tuple[list[str], list[str], list[str]]:
         add(temp, url)
     for url in _env_urls("RELAY_LOCAL_BASE_URL"):
         add(local, url)
-    for url in _legacy_urls():
-        if _is_local_url(url):
-            add(local, url)
-        elif relay_mod.is_temp_tunnel_base(url):
-            add(temp, url)
-        else:
-            add(fixed, url)
     if not local:
         add(local, _default_local_base())
     return fixed, temp, local

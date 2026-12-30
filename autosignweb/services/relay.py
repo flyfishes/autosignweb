@@ -316,11 +316,9 @@ _BASE_CACHE: dict[str, Any] = {"ts": 0.0, "base": "", "results": [], "candidates
 
 
 def relay_base_candidates() -> list[str]:
-    """公网候选基地址：兼容旧 RELAY_PUBLIC_BASE_URL(S) 与新的固定/临时公网配置。"""
+    """公网候选基地址：固定公网 + 临时公网配置。"""
     raw = " ".join(
         [
-            env("RELAY_PUBLIC_BASE_URLS", ""),
-            env("RELAY_PUBLIC_BASE_URL", ""),
             env("RELAY_FIXED_PUBLIC_URLS", ""),
             env("RELAY_TEMP_PUBLIC_URLS", ""),
         ]
