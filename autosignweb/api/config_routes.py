@@ -130,6 +130,7 @@ def _task_item(path: Path, content: str | None = None) -> dict[str, Any]:
         "login_type": task.login.type.value if task else str(login.get("type") or ""),
         "schedule_enabled": bool(task.schedule.enabled if task else schedule.get("enabled", False)),
         "cron": task.schedule.cron if task else str(schedule.get("cron") or ""),
+        "task_timeout": task.task_timeout if task else data.get("task_timeout"),
         "valid": valid,
         "error": error,
     }

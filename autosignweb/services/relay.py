@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
@@ -156,12 +157,17 @@ class RemoteRelayHub:
     def _params(self) -> dict[str, str]:
         return {"token": self._token} if self._token else {}
 
+    def _api_base(self) -> str:
+        """子进程/独立进程访问主服务 API 的基地址；默认走公网基地址。"""
+        internal = env("RELAY_INTERNAL_BASE_URL", "").strip()
+        return internal.rstrip("/") if internal else public_base_url()
+
     def create_task(
         self, title: str, instruction: str, image_url: str = "", page_url: str = ""
     ) -> RelayItem:
         import httpx
 
-        base = public_base_url()
+        base = self._api_base()
         payload = {
             "title": title,
             "instruction": instruction,
@@ -195,7 +201,7 @@ class RemoteRelayHub:
     ) -> RelayItem:
         import httpx
 
-        base = public_base_url()
+        base = self._api_base()
         payload = {
             "title": title,
             "instruction": instruction,
@@ -226,7 +232,7 @@ class RemoteRelayHub:
     def wait_for_answer(self, task_id: str, timeout: float) -> str:
         import httpx
 
-        base = public_base_url()
+        base = self._api_base()
         url = f"{base}/relay/api/answer/{task_id}"
         deadline = time.time() + max(0.0, float(timeout))
         while True:
@@ -253,7 +259,7 @@ class RemoteRelayHub:
 
         import httpx
 
-        base = public_base_url()
+        base = self._api_base()
         url = f"{base}/relay/api/answer/{task_id}"
         deadline = time.time() + max(0.0, float(timeout))
         async with httpx.AsyncClient(timeout=5) as client:
@@ -282,8 +288,14 @@ _SERVICE_PROCESS = False
 
 
 def mark_service_process() -> None:
-    """由主 Web 服务入口调用：标记当前进程使用本地内存 RelayHub。"""
+    """由主 Web 服务入口调用：标记当前进程使用本地内存 RelayHub。
+
+    任务超时子进程（AUTOSIGN_TASK_CHILD=1）不标记为本地服务进程，
+    以便通过主服务 HTTP 接口共享中转任务。
+    """
     global _SERVICE_PROCESS
+    if os.getenv("AUTOSIGN_TASK_CHILD") == "1":
+        return
     _SERVICE_PROCESS = True
 
 

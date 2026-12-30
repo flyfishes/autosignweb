@@ -63,6 +63,7 @@ class Settings(BaseModel):
             "login_wait": 15,
             "login_check": 6,
             "manual_relay": 300,
+            "task_timeout": 0,
         }
     )
     server: dict[str, Any] = Field(

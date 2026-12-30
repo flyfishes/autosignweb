@@ -24,6 +24,7 @@ timeouts:
   login_wait: 15
   login_check: 6            # 打开页面后轮询等待登录态渲染的最长时间（秒），避免过早误判未登录
   manual_relay: 300         # 人工中转最长等待时间
+  task_timeout: 0           # 单个任务总执行时间上限（秒）；0=不限制；超时会强制中止任务
   debug_close_browser: 5   # 任务执行完成后多少（秒）关闭浏览器，用于调试
 
 server:

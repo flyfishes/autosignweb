@@ -277,6 +277,7 @@ class TaskConfig(BaseModel):
     # 部分站点（如 PTHOME）必须用系统 Chrome + 有头模式才能过 Cloudflare 挑战
     browser_channel: str = ""             # 如 chrome / msedge
     browser_headless: bool | None = None  # 显式指定时优先于 API 参数与 settings
+    task_timeout: int | None = None       # 单任务总执行时间上限（秒）；None=沿用 settings.timeouts.task_timeout，0=不限制
     login: LoginConfig = Field(default_factory=LoginConfig)
     checkin: CheckinConfig
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)

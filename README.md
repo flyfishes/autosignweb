@@ -82,6 +82,15 @@ python -m autosignweb.main
 - **自动计划任务**：修改任务的计划启用状态与 cron（5 段：分 时 日 月 周），保存后立即重建定时调度；
 - **任务 / 站点配置**：新建、编辑、删除 `config/tasks/*.yaml`，保存时用 `TaskConfig` 校验并检查任务名唯一。
 
+### 单个任务总执行时间限制
+
+- 全局配置 `config/settings.yaml` 的 `timeouts.task_timeout`（秒，默认 `0` 不限制）；
+- 单个任务可在任务 YAML 中写 `task_timeout` 覆盖全局值（`0` 仍表示该任务不限制，`null`/省略沿用全局）；
+- 设置大于 0 后，任务在独立子进程中执行；超过该秒数父进程会强制终止子进程及其浏览器/驱动进程，
+  任务结果标记为失败并记录「任务超时：超过 N 秒，已中止」；
+- 子进程通过本机主服务 HTTP 共享内存中转任务，人工验证仍可正常工作；
+- 启用超时限制时不再执行 `debug_close_browser` 的调试等待。
+
 API：
 - `GET /api/tasks` 任务列表
 - `POST /api/tasks/{name}/run` 执行任务
