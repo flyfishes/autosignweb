@@ -41,13 +41,20 @@ log = get_logger()
 EVENT_TASK_SUCCESS = "task.success"
 EVENT_TASK_FAILED = "task.failed"
 EVENT_MANUAL_VERIFICATION = "manual_verification.required"
+EVENT_RELAY_READY = "relay.ready"
 
 EVENT_LABELS = {
     EVENT_TASK_SUCCESS: "任务完成",
     EVENT_TASK_FAILED: "任务失败",
     EVENT_MANUAL_VERIFICATION: "触发人工验证",
+    EVENT_RELAY_READY: "人工验证中转站就绪",
 }
-DEFAULT_EVENTS = [EVENT_TASK_SUCCESS, EVENT_TASK_FAILED, EVENT_MANUAL_VERIFICATION]
+DEFAULT_EVENTS = [
+    EVENT_TASK_SUCCESS,
+    EVENT_TASK_FAILED,
+    EVENT_MANUAL_VERIFICATION,
+    EVENT_RELAY_READY,
+]
 
 # 默认消息体（字典结构，值里的 {{字段}} 为占位符，发送时递归替换后 JSON 序列化）
 DEFAULT_BODY_TEMPLATE: dict[str, Any] = {
@@ -59,6 +66,7 @@ DEFAULT_BODY_TEMPLATE: dict[str, Any] = {
     "message": "{{message}}",
     "content": "{{content}}",
     "relay_url": "{{relay_url}}",
+    "relay_type": "{{relay_type}}",
     "task_id": "{{task_id}}",
     "tunnel_warning": "{{tunnel_warning}}",
     "timestamp": "{{timestamp}}",
@@ -456,6 +464,7 @@ class NotificationManager:
                 "task_name": "",
                 "status": "",
                 "relay_url": "",
+                "relay_type": "",
                 "task_id": "",
                 "instruction": "",
                 "tunnel_warning": "",
@@ -753,3 +762,22 @@ def notify_manual_verification(
     }
     fields.update(extra)
     return notify(EVENT_MANUAL_VERIFICATION, **fields)
+
+
+def notify_relay_ready(*, base_url: str, relay_type: str = "", message: str = "") -> list[NotifyResult]:
+    """人工验证中转站准备完成时推送地址（固定公网/临时公网/本机自带）。"""
+    labels = {"fixed": "固定公网", "temp": "临时公网", "local": "本机自带"}
+    type_label = labels.get(relay_type, relay_type or "")
+    body = f"人工验证中转站已就绪\n地址：{base_url}"
+    if type_label:
+        body += f"\n类型：{type_label}"
+    if message:
+        body += f"\n{message}"
+    return notify(
+        EVENT_RELAY_READY,
+        title="人工验证中转站已就绪",
+        relay_url=base_url,
+        relay_type=type_label,
+        content=body,
+        message=body,
+    )

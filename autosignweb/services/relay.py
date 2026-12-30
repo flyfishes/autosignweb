@@ -299,6 +299,11 @@ def mark_service_process() -> None:
     _SERVICE_PROCESS = True
 
 
+def is_service_process() -> bool:
+    """当前进程是否为主 Web 服务进程。"""
+    return _SERVICE_PROCESS
+
+
 def get_hub() -> RelayHub | RemoteRelayHub:
     global _HUB
     if _HUB is None:
@@ -311,9 +316,14 @@ _BASE_CACHE: dict[str, Any] = {"ts": 0.0, "base": "", "results": [], "candidates
 
 
 def relay_base_candidates() -> list[str]:
-    """公网候选基地址：RELAY_PUBLIC_BASE_URLS（逗号/空白分隔）+ 兼容旧单值 RELAY_PUBLIC_BASE_URL。"""
+    """公网候选基地址：兼容旧 RELAY_PUBLIC_BASE_URL(S) 与新的固定/临时公网配置。"""
     raw = " ".join(
-        [env("RELAY_PUBLIC_BASE_URLS", ""), env("RELAY_PUBLIC_BASE_URL", "")]
+        [
+            env("RELAY_PUBLIC_BASE_URLS", ""),
+            env("RELAY_PUBLIC_BASE_URL", ""),
+            env("RELAY_FIXED_PUBLIC_URLS", ""),
+            env("RELAY_TEMP_PUBLIC_URLS", ""),
+        ]
     )
     bases: list[str] = []
     for part in raw.replace(",", " ").split():
@@ -342,10 +352,15 @@ def probe_relay_base(base: str, timeout: float = 3.0) -> dict[str, Any]:
     url = f"{base}/api/health"
     headers = _probe_headers()
     t_start = time.perf_counter()
+    # 本机地址绕开代理环境变量，避免 Windows 系统代理把 127.0.0.1 探测转发失败
+    local_host = (urlsplit(base).hostname or "").lower()
+    probe_kwargs: dict[str, Any] = {}
+    if local_host in {"127.0.0.1", "localhost", "::1", "0.0.0.0"} or local_host.startswith("127."):
+        probe_kwargs["trust_env"] = False
     try:
         # 预热：建立 DNS/TLS 连接，剔除冷启动抖动，结果不计入耗时
         try:
-            httpx.get(url, timeout=timeout, follow_redirects=False, headers=headers)
+            httpx.get(url, timeout=timeout, follow_redirects=False, headers=headers, **probe_kwargs)
         except Exception:  # noqa: BLE001  预热失败直接判不可达
             return {
                 "base": base,
@@ -355,7 +370,7 @@ def probe_relay_base(base: str, timeout: float = 3.0) -> dict[str, Any]:
             }
 
         t0 = time.perf_counter()
-        resp = httpx.get(url, timeout=timeout, follow_redirects=False, headers=headers)
+        resp = httpx.get(url, timeout=timeout, follow_redirects=False, headers=headers, **probe_kwargs)
         ms = (time.perf_counter() - t0) * 1000
         ok = False
         if resp.status_code == 200:
@@ -445,15 +460,35 @@ def format_speed_report(results: list[dict[str, Any]], chosen: str) -> list[str]
     return lines
 
 
+def set_public_base_cache(base: str, ok: bool = True) -> None:
+    """由隧道管理器写入当前生效基地址与其健康状态，供提醒/兼容逻辑复用。"""
+    base = (base or "").rstrip("/")
+    if not base:
+        return
+    _BASE_CACHE.update(
+        {
+            "ts": time.time(),
+            "base": base,
+            "results": [{"base": base, "ok": bool(ok), "ms": 0.0}],
+            "candidates": relay_base_candidates(),
+        }
+    )
+
+
 def public_base_url() -> str:
-    """中转站对外可访问的基地址：多候选自动测速选最快可达者；未配置则本机地址。"""
-    return select_public_base_url()
+    """选择人工验证中转站基地址：按 fixed -> temp -> local 优先级自动检查/启动并降级。"""
+    try:
+        from .relay_tunnel import ensure_relay_base
+
+        return ensure_relay_base()
+    except Exception as exc:  # noqa: BLE001
+        log.error("自动选择人工验证中转站地址失败，回退旧测速逻辑：%s", exc)
+        return select_public_base_url()
 
 
 _TEMP_TUNNEL_SUFFIXES = (
     "lhr.life",
     "serveousercontent.com",
-    "localhost.run",
     "trycloudflare.com",
     "pinggy.net",
     "pinggy-free.link",

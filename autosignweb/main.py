@@ -14,6 +14,7 @@ from .core.config import PROJECT_ROOT
 from .core.logger import get_logger
 from .services.notify import flush_pending_notifications
 from .services.relay import mark_service_process
+from .services.relay_tunnel import cleanup_relay_tunnels, start_relay_tunnel_background
 from .services.scheduler import shutdown_scheduler, start_scheduler
 
 # 主服务进程使用本地内存中转中心；独立脚本进程会自动走 HTTP 客户端
@@ -39,6 +40,7 @@ def index():
 def on_startup():
     log.info("自动签到服务已启动")
     start_scheduler()
+    start_relay_tunnel_background()
 
 
 @app.on_event("shutdown")
@@ -46,6 +48,7 @@ def on_shutdown():
     # 关闭前把仍在合并缓冲区里的成功任务通知推送出去，避免丢失
     flush_pending_notifications()
     shutdown_scheduler()
+    cleanup_relay_tunnels()
     log.info("自动签到服务已停止")
 
 

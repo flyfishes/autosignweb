@@ -36,8 +36,8 @@ server:
 # 扩展：services/notify.py 中 register_notifier("type", Cls) 注册新通道后在此配置 type
 notifications:
   enabled: true
-  # 订阅的事件：task.success / task.failed / manual_verification.required
-  events: ["task.success", "task.failed", "manual_verification.required"]
+  # 订阅的事件：task.success / task.failed / manual_verification.required / relay.ready
+  events: ["task.success", "task.failed", "manual_verification.required", "relay.ready"]
   # 成功任务合并推送：同一批（并发或连续）执行的成功任务合并成一条 task.success 通知，只推送一次 Webhook
   # 失败任务不参与合并，逐条立即推送 task.failed
   merge_success: true

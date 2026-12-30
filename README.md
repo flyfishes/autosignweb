@@ -105,6 +105,35 @@ API：
 
 需要公网可达才能让人在外部访问验证页面。提供三种隧道方案：
 
+### 自动选择与降级（fixed → temp → local）
+
+`.env` 中可配置中转地址优先级（从高到低）：
+
+```bash
+RELAY_TUNNEL_PRIORITY=fixed,temp,local
+RELAY_FIXED_PUBLIC_URLS=https://relay.example.com
+RELAY_TEMP_PUBLIC_URLS=
+RELAY_TEMP_TUNNEL_COMMAND=
+RELAY_TEMP_AUTOSTART=true
+RELAY_TUNNEL_START_TIMEOUT=30
+RELAY_LOCAL_BASE_URL=http://127.0.0.1:8000
+RELAY_LOCAL_AUTOSTART=true
+RELAY_LOCAL_START_COMMAND=
+```
+
+程序启动及生成人工验证链接前会按 `RELAY_TUNNEL_PRIORITY` 逐级检查 `/api/health`：
+
+- **fixed（固定公网）**：检查 `RELAY_FIXED_PUBLIC_URLS`（以及旧配置中非临时域名的候选地址），不可达则降级；
+- **temp（临时公网）**：先检查 `RELAY_TEMP_PUBLIC_URLS` 及旧配置中的临时隧道地址；全部不可达时自动启动临时隧道
+  （留空 `RELAY_TEMP_TUNNEL_COMMAND` 则内置 localhost.run SSH；也可指定 `bash start_tunnel_lhr.sh` 等命令），
+  启动后自动探测 `/api/health`，失败/超时则清理该子进程并降级；
+- **local（本机自带）**：检查 `RELAY_LOCAL_BASE_URL`；若主服务未启动，独立进程会自动执行
+  `RELAY_LOCAL_START_COMMAND`（默认使用当前 Python 执行 `python -m autosignweb.main`）并等待健康检查；
+- 成功选定后通过通知模块推送 `relay.ready` 事件（**webhook 地址推送**），同一地址每次进程只推送一次；
+- 主服务退出或独立进程退出时自动清理由其启动的临时隧道/本机主服务子进程（外部手工启动的隧道不会被误杀）。
+
+旧变量 `RELAY_PUBLIC_BASE_URLS` / `RELAY_PUBLIC_BASE_URL` 仍然兼容，会按域名自动归类到固定/临时/本机级别。
+
 ### 方案 A：cloudflared（首选，但数据中心 IP 可能被 429 限流）
 
 ```bash
@@ -192,7 +221,7 @@ bash start_tunnel_auto.sh
 
 实现位于 `autosignweb/services/notify.py`，配置在 `config/settings.yaml` 的 `notifications` 节点。
 
-- **事件类型**：`task.success`（任务完成，含 `already_signed`）、`task.failed`（任务失败）、`manual_verification.required`（触发人工验证）
+- **事件类型**：`task.success`（任务完成，含 `already_signed`）、`task.failed`（任务失败）、`manual_verification.required`（触发人工验证）、`relay.ready`（人工验证中转站就绪，推送中转地址）
 - **合并推送**：同一批（并发或连续）执行的成功任务，会在最后一个任务结束后等待 `merge_window_seconds`（默认 5 秒，期间有新任务启动则继续等待）合并成一条 `task.success` 通知，只推送一次 Webhook；失败任务不参与合并，逐条立即推送 `task.failed`。合并消息的 `title` 为 `任务完成（N 个任务）`，`content` 按行列出每个任务的名称、状态、说明与耗时，另提供 `task_count`、`tasks` 字段（各任务明细）。`merge_success: false` 可关闭合并、恢复逐条推送；服务关闭时会把缓冲区中的成功通知立即推送。
 - **人工验证通知**：消息体中固定包含 `relay_url` 字段（中转站短链接），同时带 `task_id`、`title`、`instruction` 等；失败重推时每轮推送新的任务链接，各轮互不影响
 - **默认通道**：自定义 Webhook，`POST` JSON，默认 `Authorization: Bearer <NOTIFY_WEBHOOK_TOKEN>` 鉴权
@@ -204,7 +233,7 @@ bash start_tunnel_auto.sh
 # config/settings.yaml
 notifications:
   enabled: true
-  events: ["task.success", "task.failed", "manual_verification.required"]
+  events: ["task.success", "task.failed", "manual_verification.required", "relay.ready"]
   merge_success: true            # 成功任务合并推送（失败任务逐条立即推送）
   merge_window_seconds: 5        # 最后任务结束后等待无新任务的宽限期（秒）
   providers:
