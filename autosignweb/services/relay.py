@@ -334,8 +334,14 @@ def relay_base_candidates() -> list[str]:
 def _probe_headers() -> dict[str, str]:
     return {
         "User-Agent": "autosignweb-relay-probe/1.0",
-        # pinggy 免费隧道对非浏览器请求会先返回警示页，带此头可直接拿到真实响应
+        "Accept": "application/json",
+        # Pinggy 免费隧道当前通过 X-Pinggy-No-Screen 跳过警示页
+        "X-Pinggy-No-Screen": "1",
+        # 兼容旧版 Pinggy 的警示页跳过头
         "X-Pinggy-No-Screen-Cookie": "true",
+        # 常见临时隧道警示页跳过头（ngrok / Serveo）
+        "ngrok-skip-browser-warning": "true",
+        "serveo-skip-browser-warning": "true",
     }
 
 

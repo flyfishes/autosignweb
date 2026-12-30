@@ -169,7 +169,7 @@ bash start_tunnel_auto.sh
 ```
 脚本保持常驻：pinggy 免费隧道每 60 分钟断开时自动重连，解析新地址并写回 `.env` 的
 `RELAY_TEMP_PUBLIC_URLS`（逗号分隔的候选列表）。中转管理器会按优先级检查
-`GET /api/health`（pinggy 请求带 `X-Pinggy-No-Screen-Cookie: true` 跳过警示页），
+`GET /api/health`（探测请求带 `X-Pinggy-No-Screen: 1` 及 ngrok/Serveo 警示页跳过头），
 并自动识别新地址、降级或启动隧道。
 
 ### 稳定方案（生产推荐）
