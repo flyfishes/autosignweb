@@ -389,61 +389,104 @@ def _local_forward_target(local_urls: list[str]) -> str:
     return "127.0.0.1:8000"
 
 
-def _start_temp_tunnel(local_urls: list[str]) -> str:
+def _temp_provider_order() -> list[str]:
+    """临时公网隧道提供方优先级；RELAY_TEMP_TUNNEL_PROVIDERS 逗号分隔。"""
+    aliases = {
+        "localhost.run": "localhost.run",
+        "localhostrun": "localhost.run",
+        "lhr": "localhost.run",
+        "pinggy": "pinggy",
+        "pinggy.io": "pinggy",
+        "free.pinggy.io": "pinggy",
+        "a.pinggy.io": "pinggy",
+        "custom": "custom",
+        "command": "custom",
+    }
+    raw = env("RELAY_TEMP_TUNNEL_PROVIDERS", "").strip()
+    if raw:
+        order: list[str] = []
+        for token in re.split(r"[,，\s]+", raw):
+            key = aliases.get(token.strip().lower())
+            if key and key not in order:
+                order.append(key)
+        if order:
+            return order
+    if env("RELAY_TEMP_TUNNEL_COMMAND", "").strip():
+        return ["custom"]
+    return ["localhost.run", "pinggy"]
+
+
+def _build_temp_tunnel_command(provider: str, local_urls: list[str]) -> tuple[bool, object] | None:
+    """返回 (是否 shell 命令, 命令/参数列表)；配置不可用时返回 None。"""
+    if provider == "custom":
+        command = env("RELAY_TEMP_TUNNEL_COMMAND", "").strip()
+        if not command:
+            log.warning("临时公网提供方 custom 未配置 RELAY_TEMP_TUNNEL_COMMAND")
+            return None
+        log.info("启动临时公网隧道（custom）：%s", command)
+        return True, command
+
+    ssh = shutil.which("ssh")
+    if not ssh:
+        log.warning("未找到 ssh，无法启动临时公网提供方 %s", provider)
+        return None
+    target = _local_forward_target(local_urls)
+    base_ssh = [
+        ssh,
+        # 后台隧道强制非交互模式：避免从终端启动时分配伪终端进入全屏交互界面
+        "-T",
+        "-o", "StrictHostKeyChecking=no",
+        "-o", f"UserKnownHostsFile={os.devnull}",
+        "-o", "BatchMode=yes",
+        "-o", "PreferredAuthentications=none",
+        "-o", "ConnectTimeout=10",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "ExitOnForwardFailure=yes",
+    ]
+    if provider == "localhost.run":
+        args = base_ssh + ["-R", f"80:{target}", "nokey@localhost.run"]
+        log.info("启动临时公网隧道（localhost.run）：%s", " ".join(args))
+        return False, args
+    if provider == "pinggy":
+        args = base_ssh + ["-p", "443", "-R", f"0:{target}", "free.pinggy.io"]
+        log.info("启动临时公网隧道（pinggy）：%s", " ".join(args))
+        return False, args
+    log.warning("未知的临时公网提供方：%s", provider)
+    return None
+
+
+def _start_temp_tunnel_provider(provider: str, local_urls: list[str]) -> str:
     global _TEMP_PROC, _TEMP_OUTPUT
-    command = env("RELAY_TEMP_TUNNEL_COMMAND", "").strip()
     _stop_temp_process()
+    spec = _build_temp_tunnel_command(provider, local_urls)
+    if spec is None:
+        return ""
+    use_shell, command_or_args = spec
     try:
-        if command:
-            log.info("启动临时公网隧道（自定义命令）：%s", command)
+        popen_kwargs = {
+            "cwd": str(PROJECT_ROOT),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+        }
+        if use_shell:
             proc = subprocess.Popen(
-                command,
+                str(command_or_args),
                 shell=True,
-                cwd=str(PROJECT_ROOT),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
+                **popen_kwargs,
             )
         else:
-            ssh = shutil.which("ssh")
-            if not ssh:
-                log.warning("未找到 ssh，无法自动启动内置临时公网隧道（可配置 RELAY_TEMP_TUNNEL_COMMAND）")
-                return ""
-            target = _local_forward_target(local_urls)
-            args = [
-                ssh,
-                # 后台隧道强制非交互模式：否则主服务从终端启动时 ssh 会分配伪终端，
-                # localhost.run 进入全屏交互界面，公网地址不按行输出导致一直解析不到
-                "-T",
-                "-o", "StrictHostKeyChecking=no",
-                "-o", f"UserKnownHostsFile={os.devnull}",
-                "-o", "BatchMode=yes",
-                "-o", "PreferredAuthentications=none",
-                "-o", "ConnectTimeout=10",
-                "-o", "ServerAliveInterval=30",
-                "-o", "ServerAliveCountMax=3",
-                "-o", "ExitOnForwardFailure=yes",
-                "-R", f"80:{target}",
-                "nokey@localhost.run",
-            ]
-            log.info("启动临时公网隧道（内置 localhost.run）：%s", " ".join(args))
             proc = subprocess.Popen(
-                args,
-                cwd=str(PROJECT_ROOT),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
+                list(command_or_args),  # type: ignore[arg-type]
+                **popen_kwargs,
             )
     except Exception as exc:  # noqa: BLE001
-        log.error("启动临时公网隧道失败：%s", exc)
+        log.error("启动临时公网隧道失败（%s）：%s", provider, exc)
         return ""
 
     _TEMP_PROC = proc
@@ -501,6 +544,17 @@ def _start_temp_tunnel(local_urls: list[str]) -> str:
     finally:
         if not success:
             _stop_temp_process()
+
+
+def _start_temp_tunnel(local_urls: list[str]) -> str:
+    providers = _temp_provider_order()
+    for provider in providers:
+        log.info("尝试临时公网隧道提供方：%s", provider)
+        base = _start_temp_tunnel_provider(provider, local_urls)
+        if base:
+            return base
+        log.warning("临时公网隧道提供方 %s 启动失败/超时", provider)
+    return ""
 
 
 def _start_local_service(local_urls: list[str]) -> str:

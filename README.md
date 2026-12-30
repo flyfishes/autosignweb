@@ -113,6 +113,7 @@ API：
 RELAY_TUNNEL_PRIORITY=fixed,temp,local
 RELAY_FIXED_PUBLIC_URLS=https://relay.example.com
 RELAY_TEMP_PUBLIC_URLS=
+RELAY_TEMP_TUNNEL_PROVIDERS=localhost.run,pinggy
 RELAY_TEMP_TUNNEL_COMMAND=
 RELAY_TEMP_AUTOSTART=true
 RELAY_TUNNEL_START_TIMEOUT=30
@@ -124,9 +125,10 @@ RELAY_LOCAL_START_COMMAND=
 程序启动及生成人工验证链接前会按 `RELAY_TUNNEL_PRIORITY` 逐级检查 `/api/health`：
 
 - **fixed（固定公网）**：检查 `RELAY_FIXED_PUBLIC_URLS`（以及旧配置中非临时域名的候选地址），不可达则降级；
-- **temp（临时公网）**：先检查 `RELAY_TEMP_PUBLIC_URLS` 及旧配置中的临时隧道地址；全部不可达时自动启动临时隧道
-  （留空 `RELAY_TEMP_TUNNEL_COMMAND` 则内置 localhost.run SSH；也可指定 `bash start_tunnel_lhr.sh` 等命令），
-  启动后自动探测 `/api/health`，失败/超时则清理该子进程并降级；
+- **temp（临时公网）**：先检查 `RELAY_TEMP_PUBLIC_URLS`；全部不可达时按 `RELAY_TEMP_TUNNEL_PROVIDERS`
+  （默认 `localhost.run,pinggy`）依次自动启动临时隧道，前一个提供方失败/超时则清理并尝试下一个；
+  也可在列表中配置 `custom` 或只设 `RELAY_TEMP_TUNNEL_COMMAND` 使用自定义命令（如 `bash start_tunnel_lhr.sh`），
+  启动后自动解析公网地址并探测 `/api/health`；
 - **local（本机自带）**：检查 `RELAY_LOCAL_BASE_URL`；若主服务未启动，独立进程会自动执行
   `RELAY_LOCAL_START_COMMAND`（默认使用当前 Python 执行 `python -m autosignweb.main`）并等待健康检查；
 - 成功选定后通过通知模块推送 `relay.ready` 事件（**webhook 地址推送**），同一地址每次进程只推送一次；

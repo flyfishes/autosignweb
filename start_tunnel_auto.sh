@@ -34,10 +34,11 @@ fi
 while true; do
     echo "[$(date '+%H:%M:%S')] 建立 pinggy 隧道（-> 127.0.0.1:8000）..."
     : > logs/pinggy_auto.log
-    ssh -p 443 -R0:127.0.0.1:8000 \
+    ssh -T -p 443 -R0:127.0.0.1:8000 \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
-        -o ExitOnForwardFailure=yes a.pinggy.io > logs/pinggy_auto.log 2>&1 &
+        -o ConnectTimeout=10 -o ExitOnForwardFailure=yes \
+        free.pinggy.io > logs/pinggy_auto.log 2>&1 < /dev/null &
     SSHPID=$!
 
     URLS=""
