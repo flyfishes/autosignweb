@@ -77,11 +77,20 @@ python -m autosignweb.main
 
 访问 `http://127.0.0.1:8000` 打开管理界面，点击「立即执行」。
 
+管理界面顶部提供「配置管理」：
+- **全局设置**：在线编辑 `config/settings.yaml`，保存时校验 YAML 并热加载；
+- **自动计划任务**：修改任务的计划启用状态与 cron（5 段：分 时 日 月 周），保存后立即重建定时调度；
+- **任务 / 站点配置**：新建、编辑、删除 `config/tasks/*.yaml`，保存时用 `TaskConfig` 校验并检查任务名唯一。
+
 API：
 - `GET /api/tasks` 任务列表
 - `POST /api/tasks/{name}/run` 执行任务
 - `GET /api/logs` 执行日志
 - `POST /api/tasks/reload` 热重载配置
+- `GET/PUT /api/config/settings` 读取/保存全局设置
+- `GET /api/config/tasks` 任务配置文件列表
+- `GET/PUT/DELETE /api/config/tasks/{filename}` 读取/保存/删除任务 YAML
+- `PUT /api/config/tasks/{filename}/schedule` 更新任务计划启用状态与 cron
 
 ## 公网中转站（人工验证码）
 

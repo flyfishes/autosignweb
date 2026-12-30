@@ -11,6 +11,7 @@ from ..core.logger import get_logger
 from ..core.models import TaskConfig
 from ..core.storage import get_store
 from ..services.runner import run_task
+from ..services.scheduler import refresh_scheduler
 
 log = get_logger()
 router = APIRouter(tags=["tasks"])
@@ -37,6 +38,7 @@ def list_tasks():
 @router.post("/api/tasks/reload")
 def reload_tasks():
     reload_config()
+    refresh_scheduler()
     return {"ok": True, "tasks": [_task_brief(t) for t in load_tasks()]}
 
 

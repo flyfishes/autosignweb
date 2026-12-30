@@ -60,3 +60,9 @@ def shutdown_scheduler() -> None:
         log.debug("关闭定时调度器异常（忽略）：%s", exc)
     finally:
         _scheduler = None
+
+
+def refresh_scheduler() -> None:
+    """重新读取任务配置并重建定时任务（配置管理保存后调用）。"""
+    shutdown_scheduler()
+    start_scheduler()

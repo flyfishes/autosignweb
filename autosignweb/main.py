@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .api.config_routes import router as config_router
 from .api.relay_routes import router as relay_router
 from .api.routes import router as task_router
 from .core.config import PROJECT_ROOT
@@ -24,6 +25,7 @@ app = FastAPI(title="自动签到系统", version="1.0.0")
 
 app.include_router(task_router)
 app.include_router(relay_router)
+app.include_router(config_router)
 
 STATIC_DIR = PROJECT_ROOT / "autosignweb" / "static"
 

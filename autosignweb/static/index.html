@@ -7,55 +7,187 @@
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f5f6f8; color: #1f2329; }
-  header { background: #fff; padding: 16px 32px; border-bottom: 1px solid #e5e6eb; display: flex; align-items: center; justify-content: space-between; }
-  header h1 { font-size: 18px; margin: 0; }
-  .wrap { max-width: 1080px; margin: 24px auto; padding: 0 20px; }
+  header { background: #fff; padding: 16px 32px; border-bottom: 1px solid #e5e6eb; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  header h1 { font-size: 18px; margin: 0; white-space: nowrap; }
+  .wrap { max-width: 1180px; margin: 24px auto; padding: 0 20px; }
   .card { background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.05); padding: 20px 24px; margin-bottom: 20px; }
   .card h2 { font-size: 15px; margin: 0 0 16px; color: #1f2329; }
+  .card h3 { font-size: 14px; margin: 0 0 12px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #f0f1f3; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #f0f1f3; vertical-align: top; }
   th { color: #8a8f99; font-weight: 500; }
   .tag { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #e8f3ff; color: #3370ff; }
   .tag.off { background: #f2f3f5; color: #8a8f99; }
+  .tag.err { background: #fff1f0; color: #d93026; }
   .btn { padding: 6px 14px; border: none; border-radius: 6px; font-size: 13px; cursor: pointer; background: #3370ff; color: #fff; }
   .btn:hover { background: #245bdb; }
   .btn:disabled { background: #c9cdd4; cursor: wait; }
   .btn.ghost { background: #f2f3f5; color: #4e5969; }
+  .btn.ghost:hover { background: #e5e6eb; }
+  .btn.danger { background: #d93026; }
+  .btn.danger:hover { background: #b3261e; }
   .status { font-weight: 600; }
   .success { color: #2e7d32; } .already_signed { color: #d46b08; } .failed { color: #d93026; } .skipped { color: #8a8f99; }
-  .bar { display: flex; gap: 10px; align-items: center; }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .hint { color: #8a8f99; font-size: 12px; }
   pre { background: #f7f8fa; padding: 10px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 4px 0 0; max-height: 120px; overflow: auto; }
+  .tabs { display: flex; gap: 6px; margin-left: auto; }
+  .tab { padding: 7px 14px; border: none; border-radius: 6px; background: transparent; color: #4e5969; font-size: 13px; cursor: pointer; }
+  .tab:hover { background: #f2f3f5; }
+  .tab.active { background: #3370ff; color: #fff; }
+  .hidden { display: none !important; }
+  .code-editor { width: 100%; min-height: 280px; font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: 12px; line-height: 1.55; border: 1px solid #dcdfe6; border-radius: 8px; padding: 10px; resize: vertical; background: #fbfcfe; color: #1f2329; }
+  .code-editor.tall { min-height: 440px; }
+  .editor-panel { margin-top: 18px; border-top: 1px solid #f0f1f3; padding-top: 16px; }
+  .field-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .field-row label { font-size: 13px; color: #4e5969; }
+  .text-input { padding: 6px 10px; border: 1px solid #dcdfe6; border-radius: 6px; font-size: 13px; min-width: 220px; }
+  .cron-input { padding: 5px 8px; border: 1px solid #dcdfe6; border-radius: 6px; font-size: 12px; width: 135px; font-family: ui-monospace, Consolas, monospace; }
+  .msg-ok { color: #2e7d32; font-size: 12px; }
+  .msg-err { color: #d93026; font-size: 12px; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  @media (max-width: 760px) {
+    header { padding: 12px 16px; flex-wrap: wrap; }
+    .tabs { order: 3; width: 100%; margin-left: 0; }
+    .wrap { padding: 0 12px; }
+  }
 </style>
 </head>
 <body>
 <header>
   <h1>⚙️ 自动签到系统</h1>
+  <nav class="tabs">
+    <button class="tab active" id="tab-tasks" onclick="switchView('tasks')">任务与日志</button>
+    <button class="tab" id="tab-config" onclick="switchView('config')">配置管理</button>
+  </nav>
   <div class="bar">
     <span class="hint" id="health">连接中...</span>
     <button class="btn ghost" onclick="reloadTasks()">重载配置</button>
   </div>
 </header>
-<div class="wrap">
-  <div class="card">
-    <h2>任务列表</h2>
-    <table>
-      <thead><tr><th>任务名</th><th>目标地址</th><th>登录方式</th><th>元素定位</th><th>定时</th><th>操作</th></tr></thead>
-      <tbody id="taskBody"><tr><td colspan="6">加载中...</td></tr></tbody>
-    </table>
+
+<main class="wrap">
+  <div id="view-tasks">
+    <div class="card">
+      <h2>任务列表</h2>
+      <table>
+        <thead><tr><th>任务名</th><th>目标地址</th><th>登录方式</th><th>元素定位</th><th>定时</th><th>操作</th></tr></thead>
+        <tbody id="taskBody"><tr><td colspan="6">加载中...</td></tr></tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2>执行日志 <span class="hint" id="logCount"></span></h2>
+      <div id="logs"><div class="hint">加载中...</div></div>
+    </div>
   </div>
-  <div class="card">
-    <h2>执行日志 <span class="hint" id="logCount"></span></h2>
-    <div id="logs"><div class="hint">加载中...</div></div>
+
+  <div id="view-config" class="hidden">
+    <div class="card">
+      <h2>全局设置 <span class="hint">config/settings.yaml</span></h2>
+      <div class="hint" style="margin-bottom:10px">保存时会校验 YAML 并热加载；浏览器/超时等配置对后续任务生效，监听地址与端口需重启服务生效。</div>
+      <textarea id="settingsEditor" class="code-editor" spellcheck="false"></textarea>
+      <div class="bar" style="margin-top:12px">
+        <button class="btn" id="saveSettingsBtn" onclick="saveSettings(this)">保存设置</button>
+        <button class="btn ghost" onclick="loadConfig()">重新加载</button>
+        <span class="hint" id="settingsMsg"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>自动计划任务</h2>
+      <div class="hint" style="margin-bottom:10px">修改计划启用状态与 cron（5 段：分 时 日 月 周），保存后立即重建定时调度。</div>
+      <table>
+        <thead><tr><th>文件</th><th>任务</th><th>任务启用</th><th>自动计划</th><th>CRON</th><th>操作</th></tr></thead>
+        <tbody id="scheduleBody"><tr><td colspan="6">加载中...</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>任务 / 站点配置 <span class="hint">config/tasks/*.yaml</span></h2>
+      <div class="bar" style="margin-bottom:12px">
+        <button class="btn" onclick="newTask()">新建任务</button>
+        <button class="btn ghost" onclick="loadConfig()">刷新</button>
+        <span class="hint">保存时校验 TaskConfig；任务名不能与其他文件重复。</span>
+      </div>
+      <table>
+        <thead><tr><th>文件</th><th>任务名 / 地址</th><th>状态</th><th>登录方式</th><th>自动定时</th><th>操作</th></tr></thead>
+        <tbody id="configTaskBody"><tr><td colspan="6">加载中...</td></tr></tbody>
+      </table>
+
+      <div id="taskEditorPanel" class="editor-panel hidden">
+        <h3 id="taskEditorTitle">编辑任务</h3>
+        <div class="field-row">
+          <label for="taskFilename">文件名</label>
+          <input id="taskFilename" class="text-input" placeholder="例如 mysite.yaml">
+          <span class="hint">必须以 .yaml 或 .yml 结尾</span>
+        </div>
+        <textarea id="taskEditor" class="code-editor tall" spellcheck="false"></textarea>
+        <div class="bar" style="margin-top:12px">
+          <button class="btn" id="saveTaskBtn" onclick="saveTask(this)">保存任务</button>
+          <button class="btn ghost" onclick="closeTaskEditor()">取消</button>
+          <span class="hint" id="taskMsg"></span>
+        </div>
+      </div>
+    </div>
   </div>
-</div>
+</main>
 
 <script>
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
+let currentView = 'tasks';
+let configTasks = [];
 
-async function api(path, opts={}) {
+const DEFAULT_TASK_YAML = `name: "new_task"
+enabled: true
+url: "https://example.com/sign"
+cookie_file: "new_task.json"
+
+login:
+  type: "none"
+
+checkin:
+  locator:
+    strategy: "selector"
+    type: "css"
+    value: ""
+
+schedule:
+  enabled: false
+  cron: "0 8 * * *"
+`;
+
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+async function api(path, opts = {}) {
   const r = await fetch(path, opts);
   return r.json();
+}
+
+async function apiJson(path, opts = {}) {
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || ('请求失败 HTTP ' + r.status));
+  return data;
+}
+
+function setMsg(id, text, ok) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = ok ? 'msg-ok' : 'msg-err';
+}
+
+function switchView(view) {
+  currentView = view;
+  document.getElementById('view-tasks').classList.toggle('hidden', view !== 'tasks');
+  document.getElementById('view-config').classList.toggle('hidden', view !== 'config');
+  document.getElementById('tab-tasks').classList.toggle('active', view === 'tasks');
+  document.getElementById('tab-config').classList.toggle('active', view === 'config');
+  if (view === 'config') loadConfig();
 }
 
 async function loadHealth() {
@@ -88,8 +220,12 @@ async function runTask(name, btn) {
 }
 
 async function reloadTasks() {
-  await api('/api/tasks/reload', {method:'POST'});
-  loadTasks(); loadLogs();
+  try {
+    await api('/api/tasks/reload', {method:'POST'});
+    await loadTasks();
+    await loadLogs();
+    if (currentView === 'config') await loadConfig();
+  } catch (e) { alert('重载失败：' + e); }
 }
 
 async function loadLogs() {
@@ -106,7 +242,202 @@ async function loadLogs() {
     </div>`).join('');
 }
 
-loadHealth(); loadTasks(); loadLogs();
+/* ---------- 配置管理 ---------- */
+async function loadConfig() {
+  await Promise.all([loadSettings(), loadConfigTasks()]);
+}
+
+async function loadSettings() {
+  try {
+    const d = await apiJson('/api/config/settings');
+    document.getElementById('settingsEditor').value = d.content || '';
+    setMsg('settingsMsg', '');
+  } catch (e) {
+    setMsg('settingsMsg', '加载设置失败：' + e.message, false);
+  }
+}
+
+async function saveSettings(btn) {
+  btn.disabled = true;
+  setMsg('settingsMsg', '保存中...', true);
+  try {
+    const content = document.getElementById('settingsEditor').value;
+    await apiJson('/api/config/settings', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({content})
+    });
+    setMsg('settingsMsg', '已保存并热加载', true);
+  } catch (e) {
+    setMsg('settingsMsg', '保存失败：' + e.message, false);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadConfigTasks() {
+  try {
+    const d = await apiJson('/api/config/tasks');
+    configTasks = d.tasks || [];
+    renderScheduleTable();
+    renderConfigTaskTable();
+  } catch (e) {
+    document.getElementById('scheduleBody').innerHTML = `<tr><td colspan="6" class="hint">加载失败：${esc(e.message)}</td></tr>`;
+    document.getElementById('configTaskBody').innerHTML = `<tr><td colspan="6" class="hint">加载失败：${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderScheduleTable() {
+  const body = document.getElementById('scheduleBody');
+  if (!configTasks.length) {
+    body.innerHTML = '<tr><td colspan="6">暂无任务配置</td></tr>';
+    return;
+  }
+  body.innerHTML = configTasks.map((t, i) => {
+    const disabled = t.valid ? '' : 'disabled';
+    return `
+      <tr>
+        <td>${esc(t.filename)}</td>
+        <td><b>${esc(t.name)}</b><div class="hint">${esc(t.url || '')}</div></td>
+        <td>${t.enabled ? '<span class="tag">启用</span>' : '<span class="tag off">禁用</span>'}</td>
+        <td><input type="checkbox" id="sched-en-${i}" ${t.schedule_enabled ? 'checked' : ''} ${disabled}></td>
+        <td><input class="cron-input" id="sched-cron-${i}" value="${esc(t.cron || '0 8 * * *')}" ${disabled}></td>
+        <td>${t.valid
+          ? `<button class="btn" data-action="save-schedule" data-index="${i}">保存计划</button>`
+          : `<span class="tag err">配置有误</span>`}</td>
+      </tr>`;
+  }).join('');
+  body.querySelectorAll('button[data-action="save-schedule"]').forEach(btn => {
+    btn.addEventListener('click', () => saveSchedule(Number(btn.dataset.index), btn));
+  });
+}
+
+async function saveSchedule(index, btn) {
+  const task = configTasks[index];
+  if (!task) return;
+  const enabled = document.getElementById(`sched-en-${index}`).checked;
+  const cron = document.getElementById(`sched-cron-${index}`).value.trim();
+  btn.disabled = true;
+  try {
+    await apiJson(`/api/config/tasks/${encodeURIComponent(task.filename)}/schedule`, {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled, cron})
+    });
+    alert('计划任务已保存');
+    await loadConfigTasks();
+    await loadTasks();
+  } catch (e) {
+    alert('保存计划失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderConfigTaskTable() {
+  const body = document.getElementById('configTaskBody');
+  if (!configTasks.length) {
+    body.innerHTML = '<tr><td colspan="6">暂无任务配置，点击“新建任务”创建</td></tr>';
+    return;
+  }
+  body.innerHTML = configTasks.map(t => `
+    <tr>
+      <td>${esc(t.filename)}</td>
+      <td>
+        <b>${esc(t.name)}</b>
+        ${t.valid ? '' : '<span class="tag err">配置有误</span>'}
+        <div class="hint">${esc(t.url || '')}</div>
+        ${t.valid ? '' : `<div class="msg-err">${esc(t.error)}</div>`}
+      </td>
+      <td>${t.enabled ? '<span class="tag">启用</span>' : '<span class="tag off">禁用</span>'}</td>
+      <td>${esc(t.login_type || '-')}</td>
+      <td>${t.schedule_enabled ? esc(t.cron || '-') : '-'}</td>
+      <td>
+        <div class="actions">
+          <button class="btn" data-action="edit-task" data-file="${esc(t.filename)}">编辑</button>
+          <button class="btn danger" data-action="delete-task" data-file="${esc(t.filename)}">删除</button>
+        </div>
+      </td>
+    </tr>`).join('');
+  body.querySelectorAll('button[data-action="edit-task"]').forEach(btn => {
+    btn.addEventListener('click', () => editTask(btn.dataset.file));
+  });
+  body.querySelectorAll('button[data-action="delete-task"]').forEach(btn => {
+    btn.addEventListener('click', () => deleteTask(btn.dataset.file));
+  });
+}
+
+async function editTask(filename) {
+  try {
+    const d = await apiJson(`/api/config/tasks/${encodeURIComponent(filename)}`);
+    document.getElementById('taskEditorTitle').textContent = `编辑任务：${d.filename}`;
+    const fn = document.getElementById('taskFilename');
+    fn.value = d.filename;
+    fn.readOnly = true;
+    document.getElementById('taskEditor').value = d.content || '';
+    setMsg('taskMsg', '');
+    const panel = document.getElementById('taskEditorPanel');
+    panel.classList.remove('hidden');
+    panel.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  } catch (e) {
+    alert('加载任务配置失败：' + e.message);
+  }
+}
+
+function newTask() {
+  document.getElementById('taskEditorTitle').textContent = '新建任务';
+  const fn = document.getElementById('taskFilename');
+  fn.value = 'new_task.yaml';
+  fn.readOnly = false;
+  document.getElementById('taskEditor').value = DEFAULT_TASK_YAML;
+  setMsg('taskMsg', '');
+  const panel = document.getElementById('taskEditorPanel');
+  panel.classList.remove('hidden');
+  panel.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+}
+
+function closeTaskEditor() {
+  document.getElementById('taskEditorPanel').classList.add('hidden');
+  setMsg('taskMsg', '');
+}
+
+async function saveTask(btn) {
+  const filename = document.getElementById('taskFilename').value.trim();
+  const content = document.getElementById('taskEditor').value;
+  if (!filename) { setMsg('taskMsg', '请填写文件名', false); return; }
+  btn.disabled = true;
+  setMsg('taskMsg', '保存中...', true);
+  try {
+    await apiJson(`/api/config/tasks/${encodeURIComponent(filename)}`, {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({content})
+    });
+    closeTaskEditor();
+    await loadConfigTasks();
+    await loadTasks();
+  } catch (e) {
+    setMsg('taskMsg', '保存失败：' + e.message, false);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function deleteTask(filename) {
+  if (!confirm(`确定删除任务配置 ${filename} 吗？此操作不可恢复。`)) return;
+  try {
+    await apiJson(`/api/config/tasks/${encodeURIComponent(filename)}`, {method: 'DELETE'});
+    if (document.getElementById('taskFilename').value === filename) closeTaskEditor();
+    await loadConfigTasks();
+    await loadTasks();
+  } catch (e) {
+    alert('删除失败：' + e.message);
+  }
+}
+
+loadHealth();
+loadTasks();
+loadLogs();
 </script>
 </body>
 </html>
