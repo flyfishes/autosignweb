@@ -72,7 +72,7 @@ async function submitAnswer() {
     });
     const data = await resp.json().catch(() => ({}));
     if (resp.ok && data.ok) {
-      // 同一 seed 的重复提交在服务端被忽略且保留首次答案，这里统一显示提交成功
+      // 固定页同一 seed 不刷新时重复提交会被服务端拒绝；刷新页面获取新 seed 后可再次提交
       setMsg('✅ 已提交', 'ok');
     } else {
       setMsg('提交失败：' + (data.detail || '未知错误'), 'err');

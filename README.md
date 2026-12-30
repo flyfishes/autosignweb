@@ -183,30 +183,33 @@ bash start_tunnel_auto.sh
 ### 使用方式
 
 把固定公网或已知临时隧道地址填入 `.env` 的 `RELAY_FIXED_PUBLIC_URLS` / `RELAY_TEMP_PUBLIC_URLS`
-（支持逗号/空格分隔多个候选），或让程序按优先级自动启动临时隧道。任务需要人工验证时，系统会生成短链接
-`https://<公网地址>/relay/r/<task_id>/<token>`（task_id 为本次人工验证的任务标识，token 放在路径里，避免查询串被聊天工具截断），
-通过 webhook 推送。人工打开链接、查看截图、提交结果即可。
+（支持逗号/空格分隔多个候选），或让程序按优先级自动启动临时隧道。任务需要人工验证时，系统会通过 webhook 推送固定中转地址
+`https://<公网地址>/relay/<token>`（URL 中不再包含 task_id/seed），
+人工打开链接、查看截图、提交结果即可；失败重试时无需更换 URL，刷新页面即可获取最新任务和新 seed。
 
 > 安全提示：务必把 `RELAY_TOKEN` 改为随机串；中转页面与接口均校验该 token。
-> 若人工就在本机，直接用 `http://127.0.0.1:8000/relay/r/<id>/<token>` 最稳定，无需公网隧道。
+> 若人工就在本机，直接用 `http://127.0.0.1:8000/relay/<token>` 最稳定，无需公网隧道。
 
 ### 中转页行为
 
 - 页面只展示本次验证的说明、截图和输入框，不轮询状态、不自动跳转
-- **每次打开中转页**时后端自动生成一个新的唯一 `seed` 并渲染进页面，该任务之前的旧 seed 立即失效
-- 输入结果并提交时携带 `seed + answer`；后端校验 seed 是否为该任务当前 seed
-- 提交成功后写入答案、唤醒等待方，并**自动更新为新 seed**；同一页面再用旧 seed 提交会被判为已过期，需刷新页面重新获取 seed
-- 页面不限制输入，输入框和按钮始终可用；刷新页面会生成新 seed
+- 固定地址 `/relay/<token>` 始终展示**最近创建的任务**；失败重试新建任务后无需更换 URL，刷新页面即可
+- **每次打开/刷新中转页**时后端为当前任务生成一个新的唯一 `seed` 并渲染进页面，旧 seed 立即失效
+- 输入结果并提交时携带 `seed + answer`；后端校验 seed 是否为当前任务当前 seed
+- 提交成功后写入答案并唤醒等待方，**seed 不会因提交自动变化**；同一页面不刷新再次提交会返回重复提交错误
+- 刷新页面会生成新 seed，此时可再次提交；页面不限制输入，输入框和按钮始终可用
 - 中转页与图片响应带 `Cache-Control: no-store`，避免浏览器缓存旧内容
 
 ### 中转站接口（均需 `token` 鉴权）
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /relay/r/{task_id}/{token}` | 中转页短链接（通知里推送的地址），每次访问生成新 seed |
-| `GET /relay/task/{task_id}?token=` | 中转页长链接 |
+| `GET /relay/{token}` | 固定人工验证中转页（通知里推送的地址），每次访问生成当前任务的新 seed |
+| `GET /relay?token=` | `RELAY_TOKEN` 为空时使用的固定中转页 |
 | `GET /relay/image/{name}?token=` | 验证截图 / 标注图（仅 `data/` 下文件） |
-| `POST /relay/api/submit?token=` | 提交 `{seed, answer}`；校验当前 seed，成功后后台自动更新 seed；旧 seed 返回 409 |
+| `POST /relay/api/submit?token=` | 提交 `{seed, answer}`；校验当前任务当前 seed；同页重复提交或旧 seed 返回 409 |
+| `GET /relay/r/{task_id}/{token}` | 兼容旧短链接（新通知不再使用） |
+| `GET /relay/task/{task_id}?token=` | 兼容旧长链接（新通知不再使用） |
 | `POST /relay/api/create?token=` | 创建中转任务（`notify=false` 可关闭自动通知），返回 `task_id` 与页面路径 |
 | `GET /relay/api/answer/{task_id}?token=` | 供独立进程脚本轮询人工提交的答案 |
 
@@ -216,7 +219,7 @@ bash start_tunnel_auto.sh
 - **独立进程自动走 HTTP**：主服务内的任务（API/定时）直接使用本地内存任务；`tools/` 等独立 Python 进程会自动通过主服务的 `/relay/api/create` + `/relay/api/answer/{task_id}` 协作，因此主服务需保持运行，且脚本与主服务需使用同一 `.env`（相同 `RELAY_TOKEN`/中转地址）
 - **等待人工回填期间不要重启服务**：重启会丢失全部内存中转任务与 seed，等待流程也会中断
 - **不要删除仍有待处理任务的标注图**：清理 `data/em_manual_grid_*.png` 前确认对应人工验证流程已结束
-- 失败重推时每一轮都会新建独立任务与新链接；各轮链接互不影响
+- 失败重推时每一轮都会新建任务；通知中的固定 URL 不变，人工刷新页面后会展示最新任务并获取新 seed
 
 ## 消息通知（任务完成 / 失败 / 触发人工验证）
 
@@ -401,8 +404,8 @@ captcha:
    直接截看不到缺口）；截完恢复图层
 2. 生成带坐标网格的标注图（`manual_grid.draw_chess_grid`，1px 淡黄线 + 淡棋盘底纹 + 小号刻度），
    同时在有头页面叠加坐标网格（`pointer-events:none`，不影响拖动）
-3. 每一轮**新建独立中转任务**：新 task_id、新链接、新标注图，通过 webhook 推送人工验证通知；
-   各轮任务相互独立；每次打开页面自动生成新 seed，提交成功后 seed 自动更新
+3. 每一轮**新建独立中转任务**：新 task_id、新标注图，通过 webhook 推送固定中转地址；
+   固定 URL 不变；每次打开/刷新页面会切换到最新任务并生成新 seed
 4. 等待人工回填（`hub.wait_for_answer`）→ 解析 → 拟人拖动 → 成功判定；失败则刷新换图进入下一轮；
 
 人工回填格式：

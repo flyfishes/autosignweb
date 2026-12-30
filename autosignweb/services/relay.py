@@ -2,10 +2,11 @@
 
 流程：
   1) 登录程序 create_task() 注册任务说明，得到任务 id 与公网链接
-  2) 人工每次访问中转页 -> 后端自动生成新的唯一 seed（旧 seed 立即失效）
+  2) 固定中转页 /relay/<token>；人工每次访问/刷新页面 ->
+     后端为当前最新的中转任务生成新的唯一 seed（旧 seed 立即失效）
   3) 登录程序 wait_for_answer(task_id) 阻塞等待答案事件
-  4) 页面提交「seed + 结果」-> 后端校验当前 seed，成功后写入答案、
-     唤醒等待方，并自动更新为新 seed（同一页面无法重复提交）
+  4) 页面提交「seed + 结果」-> 后端校验当前任务当前 seed，成功后写入答案、
+     唤醒等待方；同一页面不刷新再次提交会被判为重复提交，刷新页面后拿到新 seed 才可再次提交
 
 注意：任务、seed 与答案事件都只保存在 Web 服务进程内存中，
 登录任务执行与 Web 路由必须运行在同一进程；服务重启后中转任务全部丢失。
@@ -34,6 +35,7 @@ class RelayItem:
     page_url: str = ""
     created_at: float = field(default_factory=time.time)
     seed: str = ""
+    submitted_seed: str = ""
     answer: str = ""
     event: threading.Event = field(default_factory=threading.Event)
 
@@ -46,6 +48,7 @@ class RelayHub:
 
     def __init__(self) -> None:
         self._items: dict[str, RelayItem] = {}
+        self._order: list[str] = []
         self._seed_index: dict[str, str] = {}
         self._lock = threading.Lock()
 
@@ -62,6 +65,7 @@ class RelayHub:
         )
         with self._lock:
             self._items[item.id] = item
+            self._order.append(item.id)
         log.info("创建中转任务 %s：%s", item.id, title)
         return item
 
@@ -89,13 +93,12 @@ class RelayHub:
             self._seed_index[seed] = task_id
             return seed
 
-    def _rotate_seed_locked(self, item: RelayItem) -> None:
-        self._seed_index.pop(item.seed, None)
-        seed = uuid.uuid4().hex
-        while seed in self._seed_index:
-            seed = uuid.uuid4().hex
-        item.seed = seed
-        self._seed_index[seed] = item.id
+    def current_task(self) -> RelayItem | None:
+        """固定中转页当前展示的任务：最近创建的中转任务。"""
+        with self._lock:
+            if not self._order:
+                return None
+            return self._items.get(self._order[-1])
 
     # ---------- 供登录程序调用 ----------
     def wait_for_answer(self, task_id: str, timeout: float) -> str:
@@ -128,18 +131,24 @@ class RelayHub:
 
     # ---------- 供 Web 路由调用 ----------
     def submit_answer(self, seed: str, answer: str) -> str:
-        """校验当前 seed 并提交结果；返回 ok / expired。
+        """校验固定页当前任务的 seed 并提交结果；返回 ok / duplicate / expired。
 
-        提交成功后自动生成新 seed，旧 seed 立即失效（防止重复提交）。
+        seed 只在页面 GET/刷新时更新。同一页面不刷新再次提交返回 duplicate；
+        页面刷新后 seed 变化，可以再次提交。
         """
         with self._lock:
             task_id = self._seed_index.get(seed)
             item = self._items.get(task_id) if task_id else None
             if item is None or item.seed != seed:
                 return "expired"
+            # 固定页只服务当前最新任务，旧任务页面提交视为过期
+            if not self._order or self._order[-1] != task_id:
+                return "expired"
+            if item.submitted_seed == seed:
+                return "duplicate"
             item.answer = answer
+            item.submitted_seed = seed
             item.event.set()
-            self._rotate_seed_locked(item)
         log.info("中转任务 %s 收到人工反馈", item.id)
         return "ok"
 
@@ -551,14 +560,14 @@ def relay_tunnel_warning(relay_url: str = "") -> str:
     )
 
 
-def build_relay_link(seed: str) -> str:
-    """构造人工访问的中转站短链接（seed；token 放路径里，避免查询串被截断导致 403）。"""
+def build_relay_link(seed: str | None = None) -> str:
+    """构造固定人工验证中转页地址（不再包含 task_id/seed；seed 每次打开页面获取）。"""
     token = env("RELAY_TOKEN", "")
     base = public_base_url()
     if token:
-        link = f"{base}/relay/r/{seed}/{token}"
+        link = f"{base}/relay/{token}"
     else:
-        link = f"{base}/relay/task/{seed}"
+        link = f"{base}/relay"
     warning = relay_tunnel_warning(link)
     if warning:
         log.warning("人工验证链接提醒：%s", warning)

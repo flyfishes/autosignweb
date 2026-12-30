@@ -695,8 +695,8 @@ class EMSliderHandler(BaseChallengeHandler):
                      grid_step: int = 20) -> bool:
         """人工中转验证：页面叠加坐标网格 → 标注图推中转/发通知 → 等回填 → 拟人拖动。
 
-        每次尝试都新建独立中转任务（新 seed + 新链接 + 新图 + 可提交按钮），
-        各轮互不干扰；同一 seed 仅接受一次提交（由中转站按 seed 去重）。
+        每次尝试都新建独立中转任务（新图 + 固定中转地址，页面刷新后展示最新任务并获取新 seed），
+        同一页面不刷新时同一 seed 仅接受一次提交；刷新页面获取新 seed 后可再次提交。
         """
         import uuid
 

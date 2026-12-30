@@ -28,8 +28,12 @@ def _render_task_page(request: Request, task_id: str, token: str):
     item = get_hub().get(task_id)
     if not item:
         raise HTTPException(status_code=404, detail="任务不存在")
+    return _render_item_page(request, item, token)
+
+
+def _render_item_page(request: Request, item, token: str):
     # 每次访问页面都生成新的唯一 seed，旧 seed 立即失效
-    page_seed = get_hub().new_seed(task_id)
+    page_seed = get_hub().new_seed(item.id)
     if not page_seed:
         raise HTTPException(status_code=404, detail="任务不存在")
     context = {"request": request, "task": item, "token": token, "seed": page_seed}
@@ -45,14 +49,35 @@ def _render_task_page(request: Request, task_id: str, token: str):
     return resp
 
 
+def _render_current_page(request: Request, token: str):
+    _check_token(token)
+    item = get_hub().current_task()
+    if not item:
+        raise HTTPException(status_code=404, detail="当前没有待人工验证的任务，请稍后刷新页面")
+    return _render_item_page(request, item, token)
+
+
+@router.get("", response_class=HTMLResponse)
+def relay_fixed_page_no_token(request: Request, token: str = Query(default="")):
+    """固定人工验证中转页（RELAY_TOKEN 为空时使用 /relay?token=...）。"""
+    return _render_current_page(request, token)
+
+
+@router.get("/{token}", response_class=HTMLResponse)
+def relay_fixed_page(request: Request, token: str):
+    """固定人工验证中转页：URL 不含 task_id/seed，seed 每次打开/刷新页面时获取。"""
+    return _render_current_page(request, token)
+
+
 @router.get("/task/{task_id}", response_class=HTMLResponse)
 def relay_task_page(request: Request, task_id: str, token: str = Query(default="")):
+    """兼容旧长链接；新通知只使用固定 /relay/{token} 地址。"""
     return _render_task_page(request, task_id, token)
 
 
 @router.get("/r/{task_id}/{token}", response_class=HTMLResponse)
 def relay_short_page(request: Request, task_id: str, token: str):
-    """短链接：token 放在路径里，避免查询串被聊天工具/复制截断导致 403。"""
+    """兼容旧短链接；新通知只使用固定 /relay/{token} 地址。"""
     return _render_task_page(request, task_id, token)
 
 
@@ -76,9 +101,11 @@ async def api_submit(request: Request, token: str = Query(default="")):
     if not seed:
         raise HTTPException(status_code=400, detail="缺少 seed")
     hub = get_hub()
-    # 校验当前 seed；提交成功后后台自动更新 seed，旧 seed 立即失效
+    # 固定页当前任务 seed 校验；seed 仅在页面 GET/刷新时更新
     result = hub.submit_answer(seed, str(answer))
     if result != "ok":
+        if result == "duplicate":
+            raise HTTPException(status_code=409, detail="该页面已提交过，请刷新页面后重试")
         raise HTTPException(status_code=409, detail="页面已过期，请刷新页面后重试")
     return {"ok": True, "seed": seed}
 
@@ -108,10 +135,11 @@ async def api_create(request: Request, token: str = Query(default="")):
             )
         except Exception:  # noqa: BLE001
             pass
+    fixed_token = env("RELAY_TOKEN", "")
     return {
         "ok": True,
         "task_id": item.id,
-        "page_path": f"/relay/task/{item.id}?token={token}",
+        "page_path": f"/relay/{fixed_token}" if fixed_token else "/relay",
     }
 
 
