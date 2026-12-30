@@ -60,6 +60,7 @@ DEFAULT_BODY_TEMPLATE: dict[str, Any] = {
     "content": "{{content}}",
     "relay_url": "{{relay_url}}",
     "task_id": "{{task_id}}",
+    "tunnel_warning": "{{tunnel_warning}}",
     "timestamp": "{{timestamp}}",
 }
 
@@ -457,6 +458,7 @@ class NotificationManager:
                 "relay_url": "",
                 "task_id": "",
                 "instruction": "",
+                "tunnel_warning": "",
                 "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
             }
             for k, v in fields.items():
@@ -729,6 +731,17 @@ def notify_manual_verification(
     """触发人工验证通知：消息体固定包含中转站地址字段 relay_url。"""
     display_title = f"需要人工验证：{title}" if title else "需要人工验证"
     body = content or instruction or "请打开中转站完成验证并提交结果"
+    tunnel_warning = ""
+    if relay_url:
+        try:
+            from .relay import relay_tunnel_warning as _relay_tunnel_warning
+
+            tunnel_warning = _relay_tunnel_warning(relay_url)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("检测中转隧道状态失败：%s", exc)
+    if tunnel_warning:
+        body = f"{tunnel_warning}\n\n{body}"
+        log.debug("人工验证通知附加隧道提醒：%s", tunnel_warning)
     fields: dict[str, Any] = {
         "title": display_title,
         "relay_url": relay_url or "",
@@ -736,6 +749,7 @@ def notify_manual_verification(
         "task_id": task_id or "",
         "content": body,
         "message": body,
+        "tunnel_warning": tunnel_warning,
     }
     fields.update(extra)
     return notify(EVENT_MANUAL_VERIFICATION, **fields)

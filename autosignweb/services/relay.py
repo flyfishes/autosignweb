@@ -17,6 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..core.config import PROJECT_ROOT, env, get_settings
 from ..core.logger import get_logger
@@ -437,12 +438,80 @@ def public_base_url() -> str:
     return select_public_base_url()
 
 
+_TEMP_TUNNEL_SUFFIXES = (
+    "lhr.life",
+    "serveousercontent.com",
+    "localhost.run",
+    "trycloudflare.com",
+    "pinggy.net",
+    "pinggy-free.link",
+    "ngrok-free.app",
+    "ngrok.app",
+    "ngrok.io",
+    "ngrok-free.dev",
+    "localtunnel.me",
+    "tunnelmole.net",
+    "serveo.net",
+)
+
+
+def _url_base(url: str) -> str:
+    parts = urlsplit(url or "")
+    if not parts.scheme or not parts.netloc:
+        return (url or "").rstrip("/")
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _is_local_base(base: str) -> bool:
+    host = (urlsplit(base or "").hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1", "0.0.0.0"} or host.startswith("127.")
+
+
+def is_temp_tunnel_base(base: str) -> bool:
+    host = (urlsplit(base or "").hostname or "").lower()
+    return any(host == suffix or host.endswith("." + suffix) for suffix in _TEMP_TUNNEL_SUFFIXES)
+
+
+def relay_tunnel_warning(relay_url: str = "") -> str:
+    """公网临时隧道/中转地址不可达时返回提醒文案；本地地址或探测正常时返回空串。"""
+    base = _url_base(relay_url) if relay_url else public_base_url()
+    if _is_local_base(base):
+        return ""
+    if not relay_base_candidates() and not is_temp_tunnel_base(base):
+        return ""
+
+    results = _BASE_CACHE.get("results") or []
+    ok: bool | None = None
+    cached_base = _url_base(str(_BASE_CACHE.get("base") or ""))
+    if cached_base == base and results:
+        ok = any(
+            _url_base(str(item.get("base") or "")) == base and item.get("ok")
+            for item in results
+        )
+    if ok is None:
+        ok = bool(probe_relay_base(base, timeout=2.0).get("ok"))
+    if ok:
+        return ""
+    kind = "临时隧道" if is_temp_tunnel_base(base) else "公网中转地址"
+    return (
+        f"⚠️ 公网{kind}未准备好：{base} 当前不可达。"
+        "请检查/重启隧道进程，并确认本地 Web 服务正常"
+        "（http://127.0.0.1:8000/api/health），否则外部人员无法打开人工验证链接。"
+    )
+
+
 def build_relay_link(seed: str) -> str:
     """构造人工访问的中转站短链接（seed；token 放路径里，避免查询串被截断导致 403）。"""
     token = env("RELAY_TOKEN", "")
+    base = public_base_url()
     if token:
-        return f"{public_base_url()}/relay/r/{seed}/{token}"
-    return f"{public_base_url()}/relay/task/{seed}"
+        link = f"{base}/relay/r/{seed}/{token}"
+    else:
+        link = f"{base}/relay/task/{seed}"
+    warning = relay_tunnel_warning(link)
+    if warning:
+        log.warning("人工验证链接提醒：%s", warning)
+    return link
 
 
 def notify_webhook(text: str) -> None:
