@@ -5,6 +5,7 @@ import json
 import os
 import re
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,11 @@ from ..core.config import (
     resolve_path,
 )
 from ..core.models import TaskConfig
+from ..services.cookie_store import (
+    CookieInputError,
+    inspect_cookie_state,
+    parse_cookie_input,
+)
 from ..services.scheduler import refresh_scheduler
 
 router = APIRouter(prefix="/api/config", tags=["config"])
@@ -33,6 +39,13 @@ class ContentPayload(BaseModel):
 class SchedulePayload(BaseModel):
     enabled: bool = False
     cron: str = "0 8 * * *"
+
+
+class CookiePayload(BaseModel):
+    input: str = ""
+    content: str = ""
+    cookie: str = ""
+    site_url: str = ""
 
 
 def _settings_path() -> Path:
@@ -67,6 +80,97 @@ def _task_path(filename: str) -> Path:
     if path.parent != root:
         raise HTTPException(status_code=400, detail="文件路径非法")
     return path
+
+
+def _cookies_dir() -> Path:
+    return resolve_path(get_settings().paths.get("cookies_dir", "cookies"))
+
+
+def _cookie_path(filename: str) -> Path:
+    name = (filename or "").strip()
+    if (
+        not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or name != Path(name).name
+    ):
+        raise HTTPException(status_code=400, detail="Cookie 文件名非法")
+    if Path(name).suffix.lower() != ".json":
+        raise HTTPException(status_code=400, detail="Cookie 文件名必须以 .json 结尾")
+    root = _cookies_dir().resolve()
+    path = (root / name).resolve()
+    if path.parent != root:
+        raise HTTPException(status_code=400, detail="Cookie 文件路径非法")
+    return path
+
+
+def _task_cookie_entries() -> dict[str, dict[str, Any]]:
+    """聚合任务配置中引用的 cookie_file，保持任务文件顺序。"""
+    entries: dict[str, dict[str, Any]] = {}
+    for path in _task_files():
+        data = _raw_task_data(_read_text(path))
+        filename = str(data.get("cookie_file") or "").strip()
+        if not filename:
+            continue
+        entry = entries.setdefault(
+            filename,
+            {
+                "filename": filename,
+                "task_names": [],
+                "task_urls": [],
+                "site_url": "",
+            },
+        )
+        name = str(data.get("name") or path.stem)
+        if name not in entry["task_names"]:
+            entry["task_names"].append(name)
+        url = str(data.get("url") or "").strip()
+        if url:
+            if url not in entry["task_urls"]:
+                entry["task_urls"].append(url)
+            if not entry["site_url"]:
+                entry["site_url"] = url
+    return entries
+
+
+def _cookie_site_url(entry: dict[str, Any], cookies: list[dict[str, Any]], fallback: str = "") -> str:
+    if entry.get("site_url"):
+        return str(entry["site_url"])
+    if fallback:
+        return fallback
+    for cookie in cookies:
+        domain = str(cookie.get("domain") or "").strip().lstrip(".")
+        if domain:
+            return f"https://{domain}/"
+    return ""
+
+
+def _cookie_item(entry: dict[str, Any], path: Path) -> dict[str, Any]:
+    exists = path.is_file()
+    cookies: list[dict[str, Any]] = []
+    origins: list[Any] = []
+    error = ""
+    updated_at = ""
+    if exists:
+        try:
+            cookies, origins, error = inspect_cookie_state(_read_text(path))
+            updated_at = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception as exc:  # noqa: BLE001
+            error = str(exc)
+    return {
+        "filename": path.name,
+        "exists": exists,
+        "valid": bool(exists and not error),
+        "error": error,
+        "cookie_count": len(cookies),
+        "cookies": cookies,
+        "origins": origins,
+        "task_names": list(entry.get("task_names") or []),
+        "task_urls": list(entry.get("task_urls") or []),
+        "site_url": _cookie_site_url(entry, cookies),
+        "updated_at": updated_at,
+    }
 
 
 def _format_error(exc: Exception) -> str:
@@ -195,6 +299,106 @@ def update_config_settings(payload: ContentPayload):
     reload_config()
     refresh_scheduler()
     return {"ok": True}
+
+
+@router.get("/cookies")
+def list_config_cookies():
+    entries = _task_cookie_entries()
+    order = list(entries.keys())
+    seen = set(order)
+    cookies_dir = _cookies_dir()
+    if cookies_dir.exists():
+        for path in sorted(cookies_dir.glob("*.json")):
+            if path.name in seen:
+                continue
+            entries[path.name] = {
+                "filename": path.name,
+                "task_names": [],
+                "task_urls": [],
+                "site_url": "",
+            }
+            order.append(path.name)
+            seen.add(path.name)
+
+    items: list[dict[str, Any]] = []
+    for filename in order:
+        entry = entries[filename]
+        try:
+            path = _cookie_path(filename)
+        except HTTPException as exc:
+            items.append(
+                {
+                    "filename": filename,
+                    "exists": False,
+                    "valid": False,
+                    "error": str(exc.detail),
+                    "cookie_count": 0,
+                    "cookies": [],
+                    "origins": [],
+                    "task_names": list(entry.get("task_names") or []),
+                    "task_urls": list(entry.get("task_urls") or []),
+                    "site_url": str(entry.get("site_url") or ""),
+                    "updated_at": "",
+                }
+            )
+            continue
+        items.append(_cookie_item(entry, path))
+    return {"ok": True, "cookies_dir": str(cookies_dir), "cookies": items}
+
+
+@router.get("/cookies/{filename}")
+def get_config_cookie(filename: str):
+    path = _cookie_path(filename)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Cookie 文件不存在")
+    entry = _task_cookie_entries().get(
+        path.name,
+        {"filename": path.name, "task_names": [], "task_urls": [], "site_url": ""},
+    )
+    item = _cookie_item(entry, path)
+    item.update({"ok": True, "path": str(path), "content": _read_text(path)})
+    return item
+
+
+@router.put("/cookies/{filename}")
+def save_config_cookie(filename: str, payload: CookiePayload):
+    path = _cookie_path(filename)
+    raw_input = (
+        (payload.input or "").strip()
+        or (payload.content or "").strip()
+        or (payload.cookie or "").strip()
+    )
+    if not raw_input:
+        raise HTTPException(status_code=400, detail="Cookie 输入不能为空")
+
+    entry = _task_cookie_entries().get(
+        path.name,
+        {"filename": path.name, "task_names": [], "task_urls": [], "site_url": ""},
+    )
+    fallback_url = (payload.site_url or "").strip() or str(entry.get("site_url") or "")
+    existing_origins: list[Any] = []
+    if path.exists():
+        try:
+            existing_cookies, existing_origins, _ = inspect_cookie_state(_read_text(path))
+        except Exception:  # noqa: BLE001
+            existing_cookies = []
+        if not fallback_url:
+            fallback_url = _cookie_site_url({}, existing_cookies)
+
+    try:
+        state = parse_cookie_input(raw_input, site_url=fallback_url)
+    except CookieInputError as exc:
+        raise HTTPException(status_code=400, detail=f"Cookie 解析失败：{exc}") from exc
+
+    storage_state = {
+        "cookies": state["cookies"],
+        "origins": state["origins"] or existing_origins,
+    }
+    content = json.dumps(storage_state, ensure_ascii=False, indent=2)
+    _write_atomic(path, content)
+    item = _cookie_item(entry, path)
+    item.update({"ok": True, "path": str(path), "content": content})
+    return item
 
 
 @router.get("/tasks")

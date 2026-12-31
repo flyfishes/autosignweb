@@ -81,6 +81,8 @@ python -m autosignweb.main
 - **全局设置**：在线编辑 `config/settings.yaml`，保存时校验 YAML 并热加载；
 - **自动计划任务**：修改任务的计划启用状态与 cron（5 段：分 时 日 月 周），保存后立即重建定时调度；
 - **任务 / 站点配置**：新建、编辑、删除 `config/tasks/*.yaml`，保存时用 `TaskConfig` 校验并检查任务名唯一。
+- **Cookie 管理**：查看各站点当前 Cookie（按任务 `cookie_file` 关联），或粘贴 JSON / curl 命令设置 Cookie；
+  Cookie 文件不存在时会自动创建，支持 Playwright `storage_state` JSON、Cookie 数组 JSON、curl `-H 'Cookie: ...'` / `-b` 格式。
 
 ### 单个任务总执行时间限制
 
@@ -100,6 +102,9 @@ API：
 - `GET /api/config/tasks` 任务配置文件列表
 - `GET/PUT/DELETE /api/config/tasks/{filename}` 读取/保存/删除任务 YAML
 - `PUT /api/config/tasks/{filename}/schedule` 更新任务计划启用状态与 cron
+- `GET /api/config/cookies` Cookie 文件列表及状态
+- `GET /api/config/cookies/{filename}` 查看指定 Cookie 文件内容
+- `PUT /api/config/cookies/{filename}` 设置 Cookie（`input` 支持 JSON 或 curl 命令，`site_url` 用于推断缺失域名；文件不存在时自动创建）
 
 ## 公网中转站（人工验证码）
 

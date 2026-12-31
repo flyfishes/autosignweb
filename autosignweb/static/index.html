@@ -129,6 +129,52 @@
         </div>
       </div>
     </div>
+
+    <div class="card">
+      <h2>Cookie 管理 <span class="hint">cookies/*.json</span></h2>
+      <div class="bar" style="margin-bottom:12px">
+        <button class="btn ghost" onclick="newCookieForm()">新增 / 设置 Cookie</button>
+        <button class="btn ghost" onclick="loadCookies()">刷新 Cookie 列表</button>
+        <span class="hint">查看当前站点 Cookie，或粘贴 JSON / curl 命令设置；Cookie 文件不存在时保存会自动创建。</span>
+      </div>
+      <table>
+        <thead><tr><th>站点 / 任务</th><th>Cookie 文件</th><th>状态</th><th>Cookie 数</th><th>更新时间</th><th>操作</th></tr></thead>
+        <tbody id="cookieBody"><tr><td colspan="6">加载中...</td></tr></tbody>
+      </table>
+
+      <div id="cookieEditorPanel" class="editor-panel">
+        <h3>查看 / 设置 Cookie</h3>
+        <div class="field-row">
+          <label for="cookieFilename">Cookie 文件</label>
+          <input id="cookieFilename" class="text-input" list="cookieFilenameList" placeholder="例如 smzdm.json" oninput="onCookieFilenameInput()">
+          <datalist id="cookieFilenameList"></datalist>
+          <span class="hint">填写任务配置中的 cookie_file，或新文件名（需以 .json 结尾）</span>
+        </div>
+        <div class="field-row">
+          <label for="cookieSiteUrl">站点地址</label>
+          <input id="cookieSiteUrl" class="text-input" placeholder="https://www.smzdm.com/">
+          <span class="hint" id="cookieTaskHint"></span>
+        </div>
+        <div class="hint" id="cookieSummary" style="margin:8px 0"></div>
+        <div style="overflow:auto; max-height:240px; margin-bottom:12px">
+          <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Domain</th><th>Path</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th><th>Expires</th></tr></thead>
+            <tbody id="cookieTableBody"><tr><td colspan="8" class="hint">请选择上方 Cookie 文件或直接输入新 Cookie</td></tr></tbody>
+          </table>
+        </div>
+        <div class="field-row">
+          <label for="cookieInput">Cookie 输入</label>
+          <span class="hint">支持 JSON（storage_state / Cookie 数组）或 curl 命令（-H 'Cookie: ...' / -b）</span>
+        </div>
+        <textarea id="cookieInput" class="code-editor" spellcheck="false" placeholder="粘贴 JSON，例如：&#10;{&quot;cookies&quot;:[{&quot;name&quot;:&quot;sessionid&quot;,&quot;value&quot;:&quot;xxx&quot;,&quot;domain&quot;:&quot;.example.com&quot;,&quot;path&quot;:&quot;/&quot;}]}&#10;&#10;或 curl 命令，例如：&#10;curl 'https://www.example.com/' -H 'Cookie: sessionid=xxx; token=yyy'"></textarea>
+        <div class="bar" style="margin-top:12px">
+          <button class="btn" id="saveCookieBtn" onclick="saveCookie(this)">保存 Cookie</button>
+          <button class="btn ghost" onclick="loadSelectedCookie()">查看当前</button>
+          <button class="btn ghost" onclick="fillCookieInputFromCurrent()">填入当前 JSON</button>
+          <span class="hint" id="cookieMsg"></span>
+        </div>
+      </div>
+    </div>
   </div>
 </main>
 
@@ -136,6 +182,7 @@
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 let currentView = 'tasks';
 let configTasks = [];
+let cookieItems = [];
 
 const DEFAULT_TASK_YAML = `name: "new_task"
 enabled: true
@@ -244,7 +291,7 @@ async function loadLogs() {
 
 /* ---------- 配置管理 ---------- */
 async function loadConfig() {
-  await Promise.all([loadSettings(), loadConfigTasks()]);
+  await Promise.all([loadSettings(), loadConfigTasks(), loadCookies()]);
 }
 
 async function loadSettings() {
@@ -432,6 +479,221 @@ async function deleteTask(filename) {
     await loadTasks();
   } catch (e) {
     alert('删除失败：' + e.message);
+  }
+}
+
+/* ---------- Cookie 管理 ---------- */
+async function loadCookies() {
+  try {
+    const d = await apiJson('/api/config/cookies');
+    cookieItems = d.cookies || [];
+    renderCookieTable();
+    renderCookieDatalist();
+  } catch (e) {
+    document.getElementById('cookieBody').innerHTML =
+      `<tr><td colspan="6" class="hint">加载失败：${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderCookieDatalist() {
+  const dl = document.getElementById('cookieFilenameList');
+  if (!dl) return;
+  dl.innerHTML = cookieItems.map(c =>
+    `<option value="${esc(c.filename)}">${esc((c.task_names || []).join(' / '))}</option>`
+  ).join('');
+}
+
+function renderCookieTable() {
+  const body = document.getElementById('cookieBody');
+  if (!cookieItems.length) {
+    body.innerHTML = '<tr><td colspan="6">暂无 Cookie 配置，请先添加任务配置或在下方输入新 Cookie</td></tr>';
+    return;
+  }
+  body.innerHTML = cookieItems.map(c => {
+    const tasks = (c.task_names || []).join(' / ');
+    let status = '<span class="tag off">未创建</span>';
+    if (c.exists) {
+      status = c.valid ? '<span class="tag">有效</span>' : '<span class="tag err">格式错误</span>';
+    }
+    return `<tr>
+      <td>${tasks ? `<b>${esc(tasks)}</b>` : '<span class="hint">未关联任务</span>'}${c.site_url ? `<div class="hint">${esc(c.site_url)}</div>` : ''}</td>
+      <td>${esc(c.filename)}</td>
+      <td>${status}${c.error ? `<div class="msg-err">${esc(c.error)}</div>` : ''}</td>
+      <td>${c.exists ? esc(c.cookie_count) : '-'}</td>
+      <td>${esc(c.updated_at || '-')}</td>
+      <td><button class="btn ghost" data-action="view-cookie" data-file="${esc(c.filename)}">查看</button></td>
+    </tr>`;
+  }).join('');
+  body.querySelectorAll('button[data-action="view-cookie"]').forEach(btn => {
+    btn.addEventListener('click', () => openCookie(btn.dataset.file));
+  });
+}
+
+function cookieItemByFilename(filename) {
+  return cookieItems.find(c => c.filename === filename) || null;
+}
+
+function applyCookieTarget(item) {
+  const filenameInput = document.getElementById('cookieFilename');
+  const siteInput = document.getElementById('cookieSiteUrl');
+  filenameInput.value = item.filename || '';
+  siteInput.value = item.site_url || '';
+  const hint = document.getElementById('cookieTaskHint');
+  const tasks = (item.task_names || []).join(' / ');
+  hint.textContent = tasks ? `关联任务：${tasks}` : (item.exists ? '' : 'Cookie 文件不存在，保存时自动创建');
+  renderCookieCurrent(item);
+}
+
+function renderCookieCurrent(item) {
+  const summary = document.getElementById('cookieSummary');
+  const body = document.getElementById('cookieTableBody');
+  if (!item) {
+    summary.textContent = '';
+    body.innerHTML = '<tr><td colspan="8" class="hint">暂无 Cookie</td></tr>';
+    return;
+  }
+  if (!item.exists) {
+    summary.textContent = 'Cookie 文件不存在，保存后会自动创建。';
+    body.innerHTML = '<tr><td colspan="8" class="hint">暂无 Cookie</td></tr>';
+    return;
+  }
+  const cookies = item.cookies || [];
+  summary.textContent = `文件：${item.filename} · 共 ${cookies.length} 条` + (item.error ? ` · ${item.error}` : '');
+  if (!cookies.length) {
+    body.innerHTML = '<tr><td colspan="8" class="hint">暂无 Cookie</td></tr>';
+    return;
+  }
+  body.innerHTML = cookies.map(c => {
+    const expires = c.expires && Number(c.expires) > 0
+      ? new Date(Number(c.expires) * 1000).toLocaleString()
+      : '会话';
+    return `<tr>
+      <td>${esc(c.name || '')}</td>
+      <td style="font-family:ui-monospace,Consolas,monospace;word-break:break-all;max-width:280px">${esc(c.value ?? '')}</td>
+      <td>${esc(c.domain || '')}</td>
+      <td>${esc(c.path || '')}</td>
+      <td>${c.secure ? '✓' : ''}</td>
+      <td>${c.httpOnly ? '✓' : ''}</td>
+      <td>${esc(c.sameSite || '')}</td>
+      <td>${esc(expires)}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function fetchCookie(filename) {
+  if (!filename) return null;
+  try {
+    return await apiJson(`/api/config/cookies/${encodeURIComponent(filename)}`);
+  } catch (e) {
+    if (String(e.message).includes('不存在')) return null;
+    throw e;
+  }
+}
+
+async function loadSelectedCookie() {
+  const filename = document.getElementById('cookieFilename').value.trim();
+  if (!filename) { setMsg('cookieMsg', '请填写 Cookie 文件名', false); return; }
+  try {
+    const detail = await fetchCookie(filename);
+    if (!detail) {
+      const item = cookieItemByFilename(filename) || {
+        filename,
+        exists: false,
+        site_url: document.getElementById('cookieSiteUrl').value.trim(),
+        task_names: [],
+      };
+      if (item.site_url) document.getElementById('cookieSiteUrl').value = item.site_url;
+      renderCookieCurrent(item);
+      setMsg('cookieMsg', 'Cookie 文件尚不存在，可在下方输入 JSON 或 curl 命令后保存创建', true);
+      return;
+    }
+    applyCookieTarget(Object.assign({}, cookieItemByFilename(filename) || {}, detail));
+    setMsg('cookieMsg', '已加载当前 Cookie', true);
+  } catch (e) {
+    setMsg('cookieMsg', '加载失败：' + e.message, false);
+  }
+}
+
+async function openCookie(filename) {
+  const item = cookieItemByFilename(filename) || { filename };
+  document.getElementById('cookieInput').value = '';
+  setMsg('cookieMsg', '');
+  try {
+    const detail = await fetchCookie(filename);
+    applyCookieTarget(detail ? Object.assign({}, item, detail) : item);
+    document.getElementById('cookieSiteUrl').value =
+      document.getElementById('cookieSiteUrl').value || item.site_url || '';
+    document.getElementById('cookieEditorPanel').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  } catch (e) {
+    setMsg('cookieMsg', '加载失败：' + e.message, false);
+  }
+}
+
+function newCookieForm() {
+  document.getElementById('cookieFilename').value = '';
+  document.getElementById('cookieSiteUrl').value = '';
+  document.getElementById('cookieTaskHint').textContent = '';
+  document.getElementById('cookieInput').value = '';
+  renderCookieCurrent(null);
+  setMsg('cookieMsg', '');
+  const panel = document.getElementById('cookieEditorPanel');
+  panel.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  document.getElementById('cookieFilename').focus();
+}
+
+function onCookieFilenameInput() {
+  const filename = document.getElementById('cookieFilename').value.trim();
+  const item = cookieItemByFilename(filename);
+  if (!item) return;
+  if (!document.getElementById('cookieSiteUrl').value.trim()) {
+    document.getElementById('cookieSiteUrl').value = item.site_url || '';
+  }
+  const tasks = (item.task_names || []).join(' / ');
+  document.getElementById('cookieTaskHint').textContent = tasks ? `关联任务：${tasks}` : '';
+}
+
+async function fillCookieInputFromCurrent() {
+  const filename = document.getElementById('cookieFilename').value.trim();
+  if (!filename) {
+    setMsg('cookieMsg', '请先填写 Cookie 文件名并点击“查看当前”', false);
+    return;
+  }
+  try {
+    const detail = await fetchCookie(filename);
+    if (!detail) {
+      setMsg('cookieMsg', 'Cookie 文件不存在，没有可填入的内容', false);
+      return;
+    }
+    document.getElementById('cookieInput').value = detail.content || '';
+    renderCookieCurrent(detail);
+    setMsg('cookieMsg', '已填入当前 Cookie JSON，可修改后保存', true);
+  } catch (e) {
+    setMsg('cookieMsg', '读取失败：' + e.message, false);
+  }
+}
+
+async function saveCookie(btn) {
+  const filename = document.getElementById('cookieFilename').value.trim();
+  const input = document.getElementById('cookieInput').value.trim();
+  const site_url = document.getElementById('cookieSiteUrl').value.trim();
+  if (!filename) { setMsg('cookieMsg', '请填写 Cookie 文件名', false); return; }
+  if (!input) { setMsg('cookieMsg', '请填写 Cookie 输入（JSON 或 curl 命令）', false); return; }
+  btn.disabled = true;
+  setMsg('cookieMsg', '保存中...', true);
+  try {
+    const d = await apiJson(`/api/config/cookies/${encodeURIComponent(filename)}`, {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({input, site_url})
+    });
+    setMsg('cookieMsg', `已保存 ${d.cookie_count || 0} 条 Cookie`, true);
+    document.getElementById('cookieInput').value = '';
+    await loadCookies();
+    applyCookieTarget(Object.assign({}, cookieItemByFilename(filename) || {}, d));
+  } catch (e) {
+    setMsg('cookieMsg', '保存失败：' + e.message, false);
+  } finally {
+    btn.disabled = false;
   }
 }
 
